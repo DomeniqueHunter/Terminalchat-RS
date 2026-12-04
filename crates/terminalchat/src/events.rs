@@ -33,6 +33,7 @@ fn paste(app: &mut App, text: &str) {
         Some(Screen::Settings(settings)) => settings.paste(&text.replace('\n', " ")),
         Some(Screen::Notes(notes)) => notes.paste(&text),
         Some(Screen::Friends(friends)) => friends.paste(&text),
+        Some(Screen::Connections(connections)) => connections.paste(&text.replace('\n', " ")),
         Some(Screen::Login(login)) => {
             if let Some(field) = login.text_mut() {
                 field.push_str(text.trim());
@@ -246,6 +247,10 @@ fn apply_action(app: &mut App, action: Action) {
         Action::Login { account, password, storage, master } => {
             app.spawn_ticket(TicketPurpose::Login { account: account.clone(), password: password.clone(), storage, master }, account, password);
         }
+        Action::OpenConnections => app.open_connections(),
+        Action::SelectConnection(name) => app.select_connection(&name),
+        Action::SaveConnection { original, name, base_url, chat_url } => app.save_connection(original, &name, &base_url, &chat_url),
+        Action::DeleteConnection(name) => app.delete_connection(&name),
         Action::Unlock(master) => app.unlock(&master),
         Action::SetMaster(master) => app.set_master(&master),
         Action::Character(name) => {

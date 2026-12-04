@@ -704,6 +704,69 @@ pub(crate) fn wrap_input(text: &str, cursor_index: usize, columns: usize) -> (Ve
     (lines, cursor_at)
 }
 
+fn draw_connections(frame: &mut Frame, area: Rect, screen: &crate::screens::ConnectionsScreen, cursor: &mut Option<(u16, u16)>) {
+    if let Some(form) = &screen.form {
+        let outer = centered(area, 72, 10);
+        let title = if form.original.is_some() { "Edit connection" } else { "New connection" };
+        let inner = modal(frame, outer, title);
+        let width = inner.width.saturating_sub(14) as usize;
+        let mut lines = vec![Line::default()];
+        for (index, label) in crate::screens::CONNECTION_FIELDS.iter().enumerate() {
+            let style = if index == form.focus { reversed() } else { Style::default() };
+            let value = &form.values[index];
+            let shown: String = value.chars().skip(value.chars().count().saturating_sub(width.saturating_sub(1))).collect();
+            lines.push(Line::from(vec![Span::styled(format!(" {label:<10}"), dim()), Span::styled(format!(" {shown:<width$}"), style)]));
+            if index == form.focus {
+                *cursor = Some((inner.x + 12 + text_width(&shown) as u16, inner.y + 1 + index as u16));
+            }
+        }
+        lines.push(Line::from(Span::styled(" Website: login ticket, API and notes, e.g. https://www.f-list.net", dim())));
+        lines.push(Line::from(Span::styled(format!(" {}", form.message), color("warning"))));
+        frame.render_widget(Paragraph::new(lines), inner);
+        footer(frame, outer, "tab: next field, enter: save, esc: cancel");
+        return;
+    }
+    let outer = centered(area, 78, (screen.entries.len() as u16 + 7).clamp(9, area.height.saturating_sub(2).max(9)));
+    let inner = modal(frame, outer, "Connections");
+    let search_style = if screen.searching { Style::default() } else { dim() };
+    let top = if screen.message.is_empty() {
+        Line::from(vec![Span::styled("Search: ", dim()), Span::styled(screen.filter.clone(), search_style)])
+    } else {
+        Line::from(Span::styled(screen.message.clone(), color("warning")))
+    };
+    frame.render_widget(Paragraph::new(top), rect(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1));
+    if screen.searching {
+        *cursor = Some((inner.x + 9 + text_width(&screen.filter) as u16, inner.y));
+    }
+    let list = rect(inner.x + 1, inner.y + 2, inner.width.saturating_sub(2), inner.height.saturating_sub(3));
+    let visible = screen.visible();
+    let capacity = list.height as usize;
+    let start = (screen.selected + 1).saturating_sub(capacity);
+    let mut lines: Vec<Line> = visible
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(capacity)
+        .map(|(i, index)| {
+            let entry = &screen.entries[*index];
+            let mark = if entry.name.eq_ignore_ascii_case(&screen.active) { "\u{25cf}" } else { " " };
+            let account = if entry.account.is_empty() { String::new() } else { format!("{}, ", entry.account) };
+            let mut label = format!("{mark} {:<20} {account}{}", entry.name, entry.chat_url);
+            while text_width(&label) > list.width as usize {
+                label.pop();
+            }
+            let width = list.width as usize;
+            Line::from(Span::styled(format!("{label:<width$}"), if i == screen.selected { reversed() } else { Style::default() }))
+        })
+        .collect();
+    if visible.is_empty() {
+        lines.push(Line::from(Span::styled(if screen.entries.is_empty() { "No connections yet, n: new" } else { "Nothing found" }, dim())));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+    let hint = if screen.searching { "type to search, enter: done, esc: clear" } else { "enter: use, n: new, e: edit, d: delete, /: search, esc: back" };
+    footer(frame, outer, hint);
+}
+
 fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
     let mut screen = app.screens.remove(index);
     let mut cursor = None;
@@ -727,6 +790,8 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
                 let focused = *field == login.focus;
                 let style = if focused { reversed() } else { Style::default() };
                 let (label, value) = match field {
+                    LoginField::Connection if login.connection.is_empty() => ("Connection", "(none, press enter)".to_string()),
+                    LoginField::Connection => ("Connection", format!("{} \u{25be}", login.connection)),
                     LoginField::Account => ("Account", login.account.clone()),
                     LoginField::Password => ("Password", "*".repeat(login.password.chars().count())),
                     LoginField::Master => ("Master", "*".repeat(login.master.chars().count())),
@@ -744,6 +809,7 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
             lines.push(Line::from(Span::styled(login.message.clone(), color("warning"))));
             frame.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }), inner);
             let hint = match login.mode {
+                LoginMode::Login if login.focus == LoginField::Connection => "enter: choose, add or delete connections, tab: next field, ctrl+q: quit",
                 LoginMode::Login => "tab: next field, left/right: where to keep the password, enter: log in, ctrl+q: quit",
                 LoginMode::Unlock => "enter: unlock, ctrl+l: log in with the F-List password instead, ctrl+q: quit",
                 LoginMode::SetMaster => "tab: next field, enter: save, esc: cancel",
@@ -755,12 +821,13 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
                 LoginField::Password => Some(login.password.chars().count()),
                 LoginField::Master => Some(login.master.chars().count()),
                 LoginField::Repeat => Some(login.repeat.chars().count()),
-                LoginField::Storage => None,
+                LoginField::Storage | LoginField::Connection => None,
             };
             if let (Some(length), false) = (length, login.busy) {
                 cursor = Some((inner.x + 11 + length.min(30) as u16, inner.y + first_field_row + row));
             }
         }
+        Screen::Connections(connections) => draw_connections(frame, area, connections, &mut cursor),
         Screen::Character(chars) => {
             let height = (chars.names.len() as u16 + 4).min(area.height.saturating_sub(2)).max(6);
             let outer = centered(area, 44, height);

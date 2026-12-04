@@ -29,6 +29,11 @@ pub enum Action {
     /// A new master password for the stored F-List password.
     SetMaster(String),
     Character(String),
+    /// Opens the list of connections (from the login).
+    OpenConnections,
+    SelectConnection(String),
+    SaveConnection { original: Option<String>, name: String, base_url: String, chat_url: String },
+    DeleteConnection(String),
     Pick(PickerKind, String),
     Edit(String),
     Setting(String, String),
@@ -52,6 +57,7 @@ pub enum Action {
 
 pub enum Screen {
     Login(LoginScreen),
+    Connections(ConnectionsScreen),
     Character(CharacterScreen),
     Profile(ProfileScreen),
     Info(InfoScreen),
@@ -66,6 +72,7 @@ impl Screen {
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
         match self {
             Screen::Login(screen) => screen.on_key(key),
+            Screen::Connections(screen) => screen.on_key(key),
             Screen::Character(screen) => screen.on_key(key),
             Screen::Profile(screen) => screen.on_key(key),
             Screen::Info(screen) => screen.on_key(key),
@@ -87,6 +94,7 @@ impl Screen {
             Screen::Info(screen) => screen.scroll = screen.scroll.saturating_add_signed(rows),
             Screen::Picker(screen) => screen.move_selection(rows),
             Screen::Character(screen) => screen.move_selection(rows),
+            Screen::Connections(screen) if screen.form.is_none() => screen.move_selection(rows),
             Screen::Settings(screen) if screen.edit.is_none() => screen.move_selection(rows),
             Screen::Notes(screen) => screen.scroll(rows),
             Screen::Friends(screen) if screen.compose.is_none() => screen.move_selection(rows),
@@ -118,6 +126,7 @@ pub enum LoginMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginField {
+    Connection,
     Account,
     Password,
     Storage,
@@ -127,6 +136,8 @@ pub enum LoginField {
 
 pub struct LoginScreen {
     pub mode: LoginMode,
+    /// Name of the active connection; empty when there is none.
+    pub connection: String,
     pub account: String,
     pub password: String,
     /// The storage methods offered (systemstore only when a password manager is there).
@@ -144,6 +155,7 @@ impl LoginScreen {
         let storage = methods.iter().position(|method| *method == storage).unwrap_or(0);
         LoginScreen {
             mode: LoginMode::Login,
+            connection: String::new(),
             account: account.to_string(),
             password: String::new(),
             methods,
@@ -162,6 +174,29 @@ impl LoginScreen {
         self
     }
 
+    /// Shows the connection; without one the cursor starts on it.
+    pub fn with_connection(mut self, name: &str) -> LoginScreen {
+        self.connection = name.to_string();
+        if name.is_empty() && self.mode == LoginMode::Login {
+            self.focus = LoginField::Connection;
+        }
+        self
+    }
+
+    /// After another connection was chosen: its account, an empty password.
+    pub fn switch_connection(&mut self, name: &str, account: &str) {
+        self.connection = name.to_string();
+        self.account = account.to_string();
+        self.password.clear();
+        self.focus = if name.is_empty() {
+            LoginField::Connection
+        } else if account.is_empty() {
+            LoginField::Account
+        } else {
+            LoginField::Password
+        };
+    }
+
     pub fn method(&self) -> &'static str {
         self.methods.get(self.storage).copied().unwrap_or(crate::secrets::ONETIME)
     }
@@ -172,9 +207,9 @@ impl LoginScreen {
             LoginMode::Unlock => vec![LoginField::Master],
             LoginMode::SetMaster => vec![LoginField::Master, LoginField::Repeat],
             LoginMode::Login if self.method() == crate::secrets::MASTERPASS => {
-                vec![LoginField::Account, LoginField::Password, LoginField::Storage, LoginField::Master, LoginField::Repeat]
+                vec![LoginField::Connection, LoginField::Account, LoginField::Password, LoginField::Storage, LoginField::Master, LoginField::Repeat]
             }
-            LoginMode::Login => vec![LoginField::Account, LoginField::Password, LoginField::Storage],
+            LoginMode::Login => vec![LoginField::Connection, LoginField::Account, LoginField::Password, LoginField::Storage],
         }
     }
 
@@ -190,7 +225,7 @@ impl LoginScreen {
             LoginField::Password => Some(&mut self.password),
             LoginField::Master => Some(&mut self.master),
             LoginField::Repeat => Some(&mut self.repeat),
-            LoginField::Storage => None,
+            LoginField::Storage | LoginField::Connection => None,
         }
     }
 
@@ -200,13 +235,16 @@ impl LoginScreen {
         match self.mode {
             LoginMode::Unlock => !self.master.is_empty(),
             LoginMode::SetMaster => master,
-            LoginMode::Login => !self.account.trim().is_empty() && !self.password.is_empty() && (self.method() != crate::secrets::MASTERPASS || master),
+            LoginMode::Login => !self.connection.is_empty() && !self.account.trim().is_empty() && !self.password.is_empty() && (self.method() != crate::secrets::MASTERPASS || master),
         }
     }
 
     /// Checks the form; the action to run, or a message.
     fn submit(&mut self) -> Result<Action, String> {
         let new_master = self.mode == LoginMode::SetMaster || (self.mode == LoginMode::Login && self.method() == crate::secrets::MASTERPASS);
+        if self.mode == LoginMode::Login && self.connection.is_empty() {
+            return Err("Choose a connection first (enter on Connection)".into());
+        }
         if self.mode == LoginMode::Login && (self.account.trim().is_empty() || self.password.is_empty()) {
             return Err("Account and password are required".into());
         }
@@ -242,6 +280,7 @@ impl LoginScreen {
                 self.message = "Log in with the F-List password; choose where to keep it".into();
             }
             KeyCode::Esc if self.mode == LoginMode::SetMaster => return Action::Close,
+            KeyCode::Enter | KeyCode::Char(' ') if self.focus == LoginField::Connection => return Action::OpenConnections,
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if self.focus == LoginField::Storage => {
                 let count = self.methods.len().max(1);
                 self.storage = if key.code == KeyCode::Left { (self.storage + count - 1) % count } else { (self.storage + 1) % count };
@@ -272,6 +311,203 @@ impl LoginScreen {
                     text.push(c);
                 }
             }
+            _ => {}
+        }
+        Action::None
+    }
+}
+
+// ------------------------------------------------------------------ connections
+
+pub struct ConnectionEntry {
+    pub name: String,
+    pub base_url: String,
+    pub chat_url: String,
+    pub account: String,
+}
+
+pub struct ConnectionForm {
+    /// The name before editing; None for a new connection.
+    pub original: Option<String>,
+    /// Name, website URL, chat URL.
+    pub values: [String; 3],
+    pub focus: usize,
+    pub message: String,
+}
+
+pub const CONNECTION_FIELDS: [&str; 3] = ["Name", "Website", "Chat"];
+
+/// The saved connections: choose, add, change and delete them.
+pub struct ConnectionsScreen {
+    pub entries: Vec<ConnectionEntry>,
+    pub active: String,
+    pub selected: usize,
+    pub filter: String,
+    pub searching: bool,
+    pub form: Option<ConnectionForm>,
+    /// Asking whether the selected connection may be deleted.
+    pub confirm_delete: bool,
+    pub message: String,
+}
+
+impl ConnectionsScreen {
+    pub fn new(config: &Config) -> ConnectionsScreen {
+        let mut screen = ConnectionsScreen {
+            entries: Vec::new(),
+            active: String::new(),
+            selected: 0,
+            filter: String::new(),
+            searching: false,
+            form: None,
+            confirm_delete: false,
+            message: String::new(),
+        };
+        screen.refresh(config);
+        if screen.entries.is_empty() {
+            screen.new_form();
+        }
+        screen
+    }
+
+    /// Takes the list from the config again and keeps the selection on the active connection.
+    pub fn refresh(&mut self, config: &Config) {
+        self.entries = config
+            .connections()
+            .iter()
+            .map(|connection| ConnectionEntry {
+                name: connection.name.clone(),
+                base_url: connection.base_url.clone(),
+                chat_url: connection.chat_url.clone(),
+                account: connection.account.clone(),
+            })
+            .collect();
+        self.active = config.active_connection.clone();
+        let visible = self.visible();
+        self.selected = visible.iter().position(|index| self.entries[*index].name.eq_ignore_ascii_case(&self.active)).unwrap_or(0);
+    }
+
+    /// Indices of the entries that match the search.
+    pub fn visible(&self) -> Vec<usize> {
+        let filter = self.filter.to_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| filter.is_empty() || entry.name.to_lowercase().contains(&filter) || entry.base_url.to_lowercase().contains(&filter) || entry.chat_url.to_lowercase().contains(&filter))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn current(&self) -> Option<&ConnectionEntry> {
+        self.visible().get(self.selected).map(|index| &self.entries[*index])
+    }
+
+    fn move_selection(&mut self, step: isize) {
+        let count = self.visible().len();
+        if count > 0 {
+            self.selected = (self.selected as isize + step).clamp(0, count as isize - 1) as usize;
+        }
+    }
+
+    /// A form for a new connection; the very first one starts with the values of f-list.net.
+    fn new_form(&mut self) {
+        let values = if self.entries.is_empty() {
+            ["F-List".to_string(), fchat::site::DEFAULT_BASE_URL.to_string(), "wss://chat.f-list.net/chat2".to_string()]
+        } else {
+            [String::new(), "https://".to_string(), "wss://".to_string()]
+        };
+        self.form = Some(ConnectionForm { original: None, values, focus: 0, message: String::new() });
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        match &mut self.form {
+            Some(form) => form.values[form.focus].push_str(text.trim()),
+            None if self.searching => self.filter.push_str(text.trim()),
+            None => {}
+        }
+    }
+
+    fn form_key(&mut self, key: KeyEvent) -> Action {
+        let Some(form) = &mut self.form else { return Action::None };
+        match key.code {
+            KeyCode::Esc => {
+                self.form = None;
+                return if self.entries.is_empty() { Action::Close } else { Action::None };
+            }
+            KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % 3,
+            KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + 2) % 3,
+            KeyCode::Enter if form.focus < 2 => form.focus += 1,
+            KeyCode::Enter => {
+                let [name, base_url, chat_url] = form.values.clone();
+                return Action::SaveConnection { original: form.original.clone(), name, base_url, chat_url };
+            }
+            KeyCode::Backspace => {
+                form.values[form.focus].pop();
+            }
+            KeyCode::Char(c) if !is_ctrl(&key) => form.values[form.focus].push(c),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> Action {
+        if self.form.is_some() {
+            return self.form_key(key);
+        }
+        if self.confirm_delete {
+            self.confirm_delete = false;
+            self.message.clear();
+            if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('j')) {
+                if let Some(entry) = self.current() {
+                    return Action::DeleteConnection(entry.name.clone());
+                }
+            }
+            return Action::None;
+        }
+        if self.searching {
+            match key.code {
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.filter.clear();
+                }
+                KeyCode::Enter => self.searching = false,
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                }
+                KeyCode::Char(c) if !is_ctrl(&key) => self.filter.push(c),
+                KeyCode::Up => self.move_selection(-1),
+                KeyCode::Down => self.move_selection(1),
+                _ => {}
+            }
+            self.selected = self.selected.min(self.visible().len().saturating_sub(1));
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down => self.move_selection(1),
+            KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::PageDown => self.move_selection(10),
+            KeyCode::Home => self.selected = 0,
+            KeyCode::End => self.selected = self.visible().len().saturating_sub(1),
+            KeyCode::Char('/') => self.searching = true,
+            KeyCode::Char('n') => self.new_form(),
+            KeyCode::Char('e') => {
+                if let Some(entry) = self.current() {
+                    let values = [entry.name.clone(), entry.base_url.clone(), entry.chat_url.clone()];
+                    self.form = Some(ConnectionForm { original: Some(entry.name.clone()), values, focus: 0, message: String::new() });
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(entry) = self.current() {
+                    self.message = format!("Delete {} with its stored password? y: yes, any other key: no", entry.name);
+                    self.confirm_delete = true;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(entry) = self.current() {
+                    return Action::SelectConnection(entry.name.clone());
+                }
+            }
+            KeyCode::Esc => return Action::Close,
             _ => {}
         }
         Action::None
@@ -1149,7 +1385,7 @@ mod tests {
 
     #[test]
     fn enter_in_the_account_field_moves_on_to_the_password() {
-        let mut login = LoginScreen::new("", crate::secrets::METHODS.to_vec(), "onetime", "");
+        let mut login = LoginScreen::new("", crate::secrets::METHODS.to_vec(), "onetime", "").with_connection("F-List");
         for c in "me".chars() {
             login.on_key(KeyEvent::from(KeyCode::Char(c)));
         }
@@ -1161,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_master_password_is_asked_twice_and_must_match() {
-        let mut login = LoginScreen::new("me", crate::secrets::METHODS.to_vec(), "masterpass", "");
+        let mut login = LoginScreen::new("me", crate::secrets::METHODS.to_vec(), "masterpass", "").with_connection("F-List");
         let typed = |login: &mut LoginScreen, text: &str| {
             for c in text.chars() {
                 login.on_key(KeyEvent::from(KeyCode::Char(c)));
@@ -1183,5 +1419,41 @@ mod tests {
         let mut unlock = LoginScreen::new("me", crate::secrets::METHODS.to_vec(), "masterpass", "").with_mode(LoginMode::Unlock);
         typed(&mut unlock, "m1");
         assert!(matches!(unlock.on_key(KeyEvent::from(KeyCode::Enter)), Action::Unlock(master) if master == "m1"));
+    }
+
+    #[test]
+    fn without_a_connection_the_login_starts_on_the_connection_row() {
+        let mut login = LoginScreen::new("me", crate::secrets::METHODS.to_vec(), "onetime", "").with_connection("");
+        assert_eq!(login.focus, LoginField::Connection);
+        assert!(matches!(login.on_key(KeyEvent::from(KeyCode::Enter)), Action::OpenConnections));
+        login.switch_connection("Mock", "test");
+        assert_eq!(login.focus, LoginField::Password);
+        assert_eq!(login.account, "test");
+    }
+
+    #[test]
+    fn connections_are_added_chosen_and_deleted_by_key() {
+        let mut config = Config { connections: Some(Vec::new()), ..Config::default() };
+        let mut screen = ConnectionsScreen::new(&config);
+        let form = screen.form.as_ref().expect("an empty list opens the form");
+        assert_eq!(form.values[0], "F-List");
+        assert!(matches!(screen.on_key(KeyEvent::from(KeyCode::Esc)), Action::Close));
+
+        config.save_connection(None, "F-List", "https://www.f-list.net", "wss://chat.f-list.net/chat2").unwrap();
+        config.save_connection(None, "Mock", "http://localhost", "ws://localhost/chat2").unwrap();
+        let mut screen = ConnectionsScreen::new(&config);
+        assert!(screen.form.is_none());
+        screen.on_key(KeyEvent::from(KeyCode::Char('/')));
+        screen.on_key(KeyEvent::from(KeyCode::Char('m')));
+        screen.on_key(KeyEvent::from(KeyCode::Char('o')));
+        screen.on_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(screen.on_key(KeyEvent::from(KeyCode::Enter)), Action::SelectConnection(name) if name == "Mock"));
+        screen.on_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(matches!(screen.on_key(KeyEvent::from(KeyCode::Char('y'))), Action::DeleteConnection(name) if name == "Mock"));
+        screen.on_key(KeyEvent::from(KeyCode::Char('e')));
+        for _ in 0..2 {
+            screen.on_key(KeyEvent::from(KeyCode::Enter));
+        }
+        assert!(matches!(screen.on_key(KeyEvent::from(KeyCode::Enter)), Action::SaveConnection { original: Some(original), name, .. } if original == "Mock" && name == "Mock"));
     }
 }

@@ -234,7 +234,7 @@ impl App {
     pub fn new(config: Config, tx: UnboundedSender<AppEvent>) -> App {
         let data_dir = config.data_dir();
         let character = config.character.clone();
-        let chats_dir = data_dir.join("chats");
+        let chats_dir = data_dir.join(config.chats_folder());
         let store = ChatStore::new(&character, &chats_dir);
         let base = store.base.clone();
         let show_sidebar = config.show_sidebar;
@@ -388,9 +388,10 @@ impl App {
     /// Gets the stored password back, the way it was stored, then logs in or shows the login.
     fn restore_password(&mut self) {
         let account = self.config.account.clone();
+        let secret_id = self.config.secret_id();
         match self.config.storage() {
             crate::secrets::ONETIME => {
-                if let Some(password) = crate::secrets::onetime_load(&account) {
+                if let Some(password) = crate::secrets::onetime_load(&secret_id) {
                     self.config.password = password;
                 }
                 self.continue_start();
@@ -399,12 +400,12 @@ impl App {
                 self.sub_title = "reading the password manager...".into();
                 let tx = self.tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _ = tx.send(AppEvent::PasswordLoaded(crate::secrets::system_load(&account)));
+                    let _ = tx.send(AppEvent::PasswordLoaded(crate::secrets::system_load(&secret_id)));
                 });
             }
             crate::secrets::MASTERPASS if self.config.password_secret.is_some() => {
                 let screen = LoginScreen::new(&account, self.login_methods(), crate::secrets::MASTERPASS, "Enter your master password (ctrl+l: log in with the F-List password instead)");
-                self.screens.push(Screen::Login(screen.with_mode(LoginMode::Unlock)));
+                self.screens.push(Screen::Login(screen.with_mode(LoginMode::Unlock).with_connection(&self.config.active_connection)));
             }
             _ => self.continue_start(),
         }
@@ -464,7 +465,7 @@ impl App {
 
     /// Keeps the password of the config the given way and removes it from the other places.
     pub fn store_password(&mut self, method: &str, master: &str) {
-        let account = self.config.account.clone();
+        let account = self.config.secret_id();
         let password = self.config.password.clone();
         let before = self.config.storage().to_string();
         if method != crate::secrets::ONETIME {
@@ -561,7 +562,111 @@ impl App {
 
     pub fn show_login(&mut self, message: &str) {
         let screen = LoginScreen::new(&self.config.account, self.login_methods(), self.default_storage(), message);
-        self.screens.push(Screen::Login(screen));
+        self.screens.push(Screen::Login(screen.with_connection(&self.config.active_connection)));
+        if self.config.connections().is_empty() {
+            self.open_connections();
+        }
+    }
+
+    // ---------------------------------------------------------------- connections
+
+    pub fn open_connections(&mut self) {
+        self.screens.push(Screen::Connections(crate::screens::ConnectionsScreen::new(&self.config)));
+    }
+
+    /// Shows the active connection and its account in the login window.
+    fn update_login_connection(&mut self) {
+        let name = self.config.active_connection.clone();
+        let account = self.config.account.clone();
+        for screen in &mut self.screens {
+            if let Screen::Login(login) = screen {
+                login.switch_connection(&name, &account);
+                login.message.clear();
+            }
+        }
+    }
+
+    /// Makes a connection active; the ticket and characters of the last server are dropped.
+    pub fn select_connection(&mut self, name: &str) {
+        if !self.config.active_connection.eq_ignore_ascii_case(name) {
+            self.shutdown_client();
+            self.ticket.clear();
+            self.ticket_time = None;
+            self.characters.clear();
+            self.notes_session = None;
+            self.config.select(name);
+            if let Err(error) = self.config.save() {
+                self.warn(error.to_string());
+            }
+        }
+        if matches!(self.screens.last(), Some(Screen::Connections(_))) {
+            self.screens.pop();
+        }
+        self.update_login_connection();
+    }
+
+    pub fn save_connection(&mut self, original: Option<String>, name: &str, base_url: &str, chat_url: &str) {
+        let before = self.config.clone();
+        let old_folder = self.data_dir.join(self.connection_folder(original.as_deref()));
+        if let Err(message) = self.config.save_connection(original.as_deref(), name, base_url, chat_url) {
+            if let Some(Screen::Connections(screen)) = self.screens.last_mut() {
+                if let Some(form) = &mut screen.form {
+                    form.message = message;
+                }
+            }
+            return;
+        }
+        if let Err(error) = self.config.save() {
+            self.config = before;
+            self.warn(error.to_string());
+            return;
+        }
+        // a renamed connection takes its chats along
+        let new_folder = self.data_dir.join(self.connection_folder(Some(name.trim())));
+        if original.is_some() && old_folder != new_folder && old_folder.is_dir() && !new_folder.exists() && old_folder != self.data_dir.join("chats") {
+            if let Err(error) = std::fs::rename(&old_folder, &new_folder) {
+                self.warn(format!("Could not move {}: {error}", old_folder.display()));
+            }
+        }
+        if original.as_deref().is_some_and(|original| original.eq_ignore_ascii_case(&self.config.active_connection) || name.trim().eq_ignore_ascii_case(&self.config.active_connection)) {
+            self.ticket.clear();
+            self.ticket_time = None;
+        }
+        self.select_connection(name.trim());
+    }
+
+    /// The chats folder of a connection, relative to the data folder.
+    fn connection_folder(&self, name: Option<&str>) -> std::path::PathBuf {
+        match name.and_then(|name| self.config.find_connection(name)) {
+            Some(connection) if !connection.is_flist() => std::path::PathBuf::from("chats").join(format!("@{}", crate::config::folder_name(&connection.name))),
+            _ => std::path::PathBuf::from("chats"),
+        }
+    }
+
+    /// Deletes a connection and forgets its stored password; the chats stay on disk.
+    pub fn delete_connection(&mut self, name: &str) {
+        let was_active = self.config.active_connection.eq_ignore_ascii_case(name);
+        let Some(removed) = self.config.remove_connection(name) else { return };
+        let secret_id = removed.secret_id();
+        crate::secrets::onetime_forget(&secret_id);
+        if removed.password_storage == crate::secrets::SYSTEMSTORE {
+            tokio::task::spawn_blocking(move || crate::secrets::system_forget(&secret_id));
+        }
+        if was_active {
+            self.shutdown_client();
+            self.ticket.clear();
+            self.ticket_time = None;
+            self.characters.clear();
+            self.notes_session = None;
+        }
+        if let Err(error) = self.config.save() {
+            self.warn(error.to_string());
+        }
+        if let Some(Screen::Connections(screen)) = self.screens.last_mut() {
+            screen.refresh(&self.config);
+            screen.message = format!("{} deleted", removed.name);
+        }
+        self.update_login_connection();
     }
 
     pub fn choose_character(&mut self, preferred: &str) {
@@ -708,11 +813,11 @@ impl App {
             self.config.character = name.to_string();
             let _ = self.config.save();
         }
-        if self.character == name && self.store.base.ends_with(name) {
+        let chats_dir = self.data_dir.join(self.config.chats_folder());
+        if self.character == name && self.store.base == chats_dir.join(name) {
             return;
         }
         self.character = name.to_string();
-        let chats_dir = self.data_dir.join("chats");
         self.store = ChatStore::new(name, &chats_dir);
         let base = self.store.base.clone();
         self.pins = Pins::load(base.join("pins.json"));
@@ -772,7 +877,7 @@ impl App {
         self.shutdown_client();
         self.ticket.clear();
         // logging out forgets the password everywhere; the chosen method stays
-        let account = self.config.account.clone();
+        let account = self.config.secret_id();
         crate::secrets::onetime_forget(&account);
         if self.config.storage() == crate::secrets::SYSTEMSTORE {
             tokio::task::spawn_blocking(move || crate::secrets::system_forget(&account));
