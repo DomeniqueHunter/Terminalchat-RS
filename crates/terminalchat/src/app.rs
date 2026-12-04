@@ -741,8 +741,14 @@ impl App {
         self.reconnect = None;
         self.generation += 1;
         self.conn = None;
-        self.joining.clear();
         self.pending_open.clear();
+        self.forget_channels();
+    }
+
+    /// Forgets the server-side channel state, so the channels are joined again after a reconnect.
+    /// The chats themselves stay in the store.
+    fn forget_channels(&mut self) {
+        self.joining.clear();
         self.pending_create.clear();
         self.joined.clear();
         self.presence = Presence::default();
@@ -819,6 +825,7 @@ impl App {
         }
         self.online = false;
         self.conn = None;
+        self.forget_channels();
         self.sub_title = "disconnected".into();
         self.log_console("Connection to the chat server lost");
         if self.last_error.is_some_and(|number| NO_RECONNECT_ERRORS.contains(&number)) {
