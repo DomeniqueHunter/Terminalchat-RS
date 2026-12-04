@@ -27,6 +27,8 @@ pub struct Config {
     pub protocol: String,
     pub server: String,
     pub endpoint: String,
+    /// Website with login ticket, JSON API and notes: f-list.net or a server with the same API.
+    pub base_url: String,
     pub default_channels: Vec<String>,
     pub show_sidebar: bool,
     pub show_ads: bool,
@@ -63,6 +65,7 @@ impl Default for Config {
             protocol: "wss://".into(),
             server: "chat.f-list.net".into(),
             endpoint: "/chat2".into(),
+            base_url: fchat::site::DEFAULT_BASE_URL.into(),
             default_channels: Vec::new(),
             show_sidebar: false,
             show_ads: true,
@@ -174,6 +177,7 @@ mod tests {
         assert_eq!(config.server, "chat.f-list.net");
         assert!(!config.is_complete());
         assert_eq!(config.websocket_url(), "wss://chat.f-list.net/chat2");
+        assert_eq!(config.base_url, "https://www.f-list.net");
     }
 
     #[test]

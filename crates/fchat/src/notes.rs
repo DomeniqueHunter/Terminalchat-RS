@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-const SITE: &str = "https://www.f-list.net";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +43,10 @@ pub struct NotesSession {
     pub characters: Vec<(String, u64)>,
 }
 
+fn site() -> String {
+    crate::site::base_url()
+}
+
 fn temporary(error: reqwest::Error) -> Error {
     Error::Temporary(format!("f-list.net: {error}"))
 }
@@ -52,17 +55,17 @@ impl NotesSession {
     /// Logs in on the website with the account and password of the chat.
     pub async fn login(account: &str, password: &str) -> Result<NotesSession> {
         let client = reqwest::Client::builder().cookie_store(true).timeout(TIMEOUT).user_agent("terminalchat").build().map_err(temporary)?;
-        let start = client.get(SITE).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
+        let start = client.get(site()).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         let token = input_value(&start, "csrf_token").ok_or_else(|| Error::Temporary("f-list.net: no login form found".into()))?;
         let form = [("csrf_token", token.as_str()), ("username", account), ("password", password)];
-        let page = client.post(format!("{SITE}/action/script_login.php")).form(&form).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
+        let page = client.post(format!("{}/action/script_login.php", site())).form(&form).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         let characters = character_data(&page).ok_or_else(|| Error::Rejected("f-list.net: website login failed".into()))?;
         Ok(NotesSession { client, characters })
     }
 
     /// One page of a folder, newest first, and the number of notes in the folder.
     pub async fn list(&self, folder: Folder, offset: usize, amount: usize) -> Result<(Vec<NoteHeader>, usize)> {
-        let url = format!("{SITE}/json/notes-get.json?offset={offset}&amount={amount}&folder={}", folder.id());
+        let url = format!("{}/json/notes-get.json?offset={offset}&amount={amount}&folder={}", site(), folder.id());
         let data: Value = self.client.get(url).send().await.map_err(temporary)?.json().await.map_err(temporary)?;
         check(&data)?;
         Ok(parse_list(&data))
@@ -70,7 +73,7 @@ impl NotesSession {
 
     /// The text of a note as BBCode, read from its page.
     pub async fn text(&self, id: u64) -> Result<String> {
-        let page = self.client.get(format!("{SITE}/view_note.php?note_id={id}")).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
+        let page = self.client.get(format!("{}/view_note.php?note_id={id}", site())).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         let Some(block) = formatted_block(&page) else {
             let path = std::env::temp_dir().join("terminalchat-note.html");
             let _ = std::fs::write(&path, &page);
@@ -84,7 +87,7 @@ impl NotesSession {
         let token = self.token().await?;
         let source_id = source_id.to_string();
         let form = [("csrf_token", token.as_str()), ("title", title), ("message", message), ("dest", dest), ("source", source_id.as_str())];
-        let data: Value = self.client.post(format!("{SITE}/json/notes-send.json")).form(&form).send().await.map_err(temporary)?.json().await.map_err(temporary)?;
+        let data: Value = self.client.post(format!("{}/json/notes-send.json", site())).form(&form).send().await.map_err(temporary)?.json().await.map_err(temporary)?;
         check(&data)
     }
 
@@ -93,7 +96,7 @@ impl NotesSession {
         let token = self.token().await?;
         let mut form = vec![("csrf_token".to_string(), token)];
         form.extend(ids.iter().map(|id| ("notes[]".to_string(), id.to_string())));
-        let data: Value = self.client.post(format!("{SITE}/json/notes-trash.json")).form(&form).send().await.map_err(temporary)?.json().await.map_err(temporary)?;
+        let data: Value = self.client.post(format!("{}/json/notes-trash.json", site())).form(&form).send().await.map_err(temporary)?.json().await.map_err(temporary)?;
         check(&data)
     }
 
@@ -103,7 +106,7 @@ impl NotesSession {
 
     /// The CSRF token of the JSON calls, from a meta tag of the start page.
     async fn token(&self) -> Result<String> {
-        let page = self.client.get(SITE).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
+        let page = self.client.get(site()).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         meta_content(&page, "flcsrf-token").ok_or_else(|| Error::Temporary("f-list.net: no csrf token, session expired?".into()))
     }
 }

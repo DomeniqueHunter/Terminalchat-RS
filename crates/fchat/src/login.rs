@@ -1,4 +1,4 @@
-//! Login against the f-list.net JSON API: fetches the API ticket together with the
+//! Login against the f-list.net JSON API (or the one at the configured base URL): fetches the API ticket together with the
 //! character list, bookmarks and friends of the account.
 
 use std::time::Duration;
@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-pub const API_TICKET_URL: &str = "https://www.f-list.net/json/getApiTicket.php";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,7 +37,7 @@ pub async fn fetch_ticket(account: &str, password: &str) -> Result<LoginResult> 
         ("new_character_list", "true"),
     ];
     let response = client
-        .post(API_TICKET_URL)
+        .post(crate::site::ticket_url())
         .form(&form)
         .send()
         .await

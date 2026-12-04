@@ -2056,6 +2056,7 @@ impl App {
             "eicon_height" => self.images.set_eicon_rows(self.config.eicon_height),
             "eicon_animate" => self.images.animate = self.config.eicon_animate,
             "eicon_max_age_hours" => self.images.set_max_age(self.config.eicon_max_age_hours),
+            "base_url" => fchat::site::set_base_url(&self.config.base_url),
             _ => {}
         }
         let effect = crate::settings::setting(key).map(|setting| setting.effect.note()).unwrap_or_default();

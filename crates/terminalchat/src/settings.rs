@@ -43,10 +43,11 @@ pub struct Setting {
     pub effect: Effect,
 }
 
-pub const SETTINGS: [Setting; 15] = [
+pub const SETTINGS: [Setting; 16] = [
     Setting { group: "Connection", key: "server", field: Field::Text, effect: Effect::Reconnect },
     Setting { group: "Connection", key: "protocol", field: Field::Choice(&["wss://", "ws://"]), effect: Effect::Reconnect },
     Setting { group: "Connection", key: "endpoint", field: Field::Text, effect: Effect::Reconnect },
+    Setting { group: "Connection", key: "base_url", field: Field::Text, effect: Effect::Login },
     Setting { group: "Start", key: "default_channels", field: Field::List, effect: Effect::Login },
     Setting { group: "Start", key: "password_storage", field: Field::Choice(&crate::secrets::METHODS), effect: Effect::Now },
     Setting { group: "Display", key: "show_sidebar", field: Field::Bool, effect: Effect::Now },
@@ -73,6 +74,7 @@ pub fn value(config: &Config, key: &str) -> String {
         "server" => config.server.clone(),
         "protocol" => config.protocol.clone(),
         "endpoint" => config.endpoint.clone(),
+        "base_url" => config.base_url.clone(),
         "default_channels" => config.default_channels.join(", "),
         "password_storage" => config.storage().to_string(),
         "show_sidebar" => config.show_sidebar.to_string(),
@@ -110,6 +112,13 @@ pub fn apply(config: &mut Config, key: &str, text: &str) -> Result<(), String> {
         "server" => config.server = text.to_string(),
         "protocol" => config.protocol = text.to_string(),
         "endpoint" => config.endpoint = text.to_string(),
+        "base_url" => {
+            let lowered = text.to_lowercase();
+            if !lowered.starts_with("http://") && !lowered.starts_with("https://") {
+                return Err("must start with http:// or https://".into());
+            }
+            config.base_url = text.trim_end_matches('/').to_string();
+        }
         "default_channels" => {
             config.default_channels = text.split(',').map(str::trim).filter(|name| !name.is_empty()).map(String::from).collect();
         }
@@ -184,6 +193,7 @@ mod tests {
             ("server", "example.net"),
             ("protocol", "ws://"),
             ("endpoint", "/chat3"),
+            ("base_url", "http://localhost"),
             ("default_channels", "Frontpage, Helpdesk"),
             ("password_storage", "onetime"),
             ("show_sidebar", "true"),
@@ -211,6 +221,7 @@ mod tests {
         for (key, text) in [
             ("server", " "),
             ("protocol", "http://"),
+            ("base_url", "localhost"),
             ("eicon_height", "0"),
             ("eicon_height", "21"),
             ("eicon_max_age_hours", "-1"),

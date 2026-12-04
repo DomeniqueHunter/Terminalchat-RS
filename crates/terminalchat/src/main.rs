@@ -225,6 +225,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    fchat::site::set_base_url(&config.base_url);
     if let Err(error) = run(config).await {
         restore_terminal();
         eprintln!("error: {error}");
