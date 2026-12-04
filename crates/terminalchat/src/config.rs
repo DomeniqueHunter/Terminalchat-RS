@@ -30,10 +30,6 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn is_flist(&self) -> bool {
-        is_flist(&self.base_url)
-    }
-
     /// The name under which the password manager and the onetime file keep its password.
     pub fn secret_id(&self) -> String {
         secret_id(&self.account, &self.base_url)
@@ -57,6 +53,14 @@ pub fn secret_id(account: &str, base_url: &str) -> String {
 pub fn folder_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect();
     cleaned.trim_matches(|c| c == '.' || c == ' ').to_string()
+}
+
+/// `chats/@<name>` for a connection, plain `chats` without one.
+pub fn chats_folder(name: Option<&str>) -> PathBuf {
+    match name {
+        Some(name) => PathBuf::from("chats").join(format!("@{}", folder_name(name))),
+        None => PathBuf::from("chats"),
+    }
 }
 
 /// Splits `wss://host:port/path` into protocol, server and endpoint.
@@ -329,12 +333,9 @@ impl Config {
         Some(removed)
     }
 
-    /// The folder for chats, below the data folder: `chats` for f-list.net, `chats/@<name>` else.
+    /// The folder for chats, below the data folder: `chats/@<connection name>`.
     pub fn chats_folder(&self) -> PathBuf {
-        match self.active() {
-            Some(connection) if !connection.is_flist() => PathBuf::from("chats").join(format!("@{}", folder_name(&connection.name))),
-            _ => PathBuf::from("chats"),
-        }
+        chats_folder(self.active().map(|connection| connection.name.as_str()))
     }
 
     pub fn secret_id(&self) -> String {
@@ -452,7 +453,7 @@ mod tests {
         let connection = config.active().unwrap();
         assert_eq!(connection.chat_url, "wss://chat.f-list.net/chat2");
         assert_eq!(connection.account, "a");
-        assert_eq!(config.chats_folder(), PathBuf::from("chats"));
+        assert_eq!(config.chats_folder(), PathBuf::from("chats").join("@F-List"));
         assert_eq!(config.secret_id(), "a");
     }
 

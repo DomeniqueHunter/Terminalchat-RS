@@ -623,7 +623,7 @@ impl App {
         }
         // a renamed connection takes its chats along
         let new_folder = self.data_dir.join(self.connection_folder(Some(name.trim())));
-        if original.is_some() && old_folder != new_folder && old_folder.is_dir() && !new_folder.exists() && old_folder != self.data_dir.join("chats") {
+        if original.is_some() && old_folder != new_folder && old_folder.is_dir() && !new_folder.exists() {
             if let Err(error) = std::fs::rename(&old_folder, &new_folder) {
                 self.warn(format!("Could not move {}: {error}", old_folder.display()));
             }
@@ -637,10 +637,7 @@ impl App {
 
     /// The chats folder of a connection, relative to the data folder.
     fn connection_folder(&self, name: Option<&str>) -> std::path::PathBuf {
-        match name.and_then(|name| self.config.find_connection(name)) {
-            Some(connection) if !connection.is_flist() => std::path::PathBuf::from("chats").join(format!("@{}", crate::config::folder_name(&connection.name))),
-            _ => std::path::PathBuf::from("chats"),
-        }
+        crate::config::chats_folder(name.and_then(|name| self.config.find_connection(name)).map(|connection| connection.name.as_str()))
     }
 
     /// Deletes a connection and forgets its stored password; the chats stay on disk.

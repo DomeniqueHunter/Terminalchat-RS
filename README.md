@@ -1,7 +1,9 @@
 # terminalchat (Rust)
 
 Rust rewrite of [terminalchat](../Terminalchat), a terminal client for [F-Chat](https://www.f-list.net/chat3/).
-It uses the same `config.json` and the same data directories as the Python version, so both can be used on the same data.
+It uses the same `config.json` and data directory as the Python version. Since 0.10.1 the chat logs of each connection are kept in their own folder (see below), so the Python version no longer sees logs written by this one.
+
+> **Upgrading to 0.10.1 or later:** chat logs, pins, mutes and status are now kept per connection in `chats/@<connection name>/<character>/`, also for f-list.net (`chats/@F-List/`). Old data in `chats/<character>/` is **not** moved automatically. Quit the client and move it yourself, see [Connections](#connections).
 
 Status: complete client (chat, channels, private chats, ads, moderation, profile, pickers, reconnect). Images (eicons, avatars, profile thumbnails, GIF animation) are drawn inline when the terminal supports Sixel, Kitty or iTerm2 graphics; otherwise links are shown as text.
 
@@ -59,6 +61,45 @@ Unknown keys in `config.json` are kept when the file is saved.
 ```
 
 Without a complete `config.json` a login screen appears. `/help` lists commands, `/shortcuts` the key bindings. Hold Shift to select text with the mouse.
+
+## Connections
+
+Any number of servers can be saved as connections: f-list.net or any server that speaks the same protocol. The login window shows the active one in its first row; `enter` there opens the list:
+
+| Key | Action |
+|---|---|
+| `enter` | use the selected connection |
+| `n` | new connection |
+| `e` | edit the selected connection |
+| `d` | delete it (asks with `y`), including its stored password; its chats stay on disk |
+| `/` | search |
+
+A connection has a name, a website URL (login ticket `<website>/json/getApiTicket.php`, API `<website>/json/api/`, notes) and a chat URL (WebSocket), e.g.:
+
+| Name | Website | Chat |
+|---|---|---|
+| F-List | `https://www.f-list.net` | `wss://chat.f-list.net/chat2` |
+| Mock | `http://localhost` | `ws://localhost/chat2` |
+
+Each connection keeps its own account, character and stored password. They are saved in `config.json` under `connections`, the active one under `active_connection`; its values are also written to the old top-level keys (`account`, `server`, `base_url` and so on), which the Python version reads. A config from before 0.10.0 gets one connection called *F-List* from its values. Every connection can be deleted; without any, the login opens the form with the f-list.net values filled in. Images and eicons always come from static.f-list.net.
+
+Chats are kept per connection in `chats/@<name>/<character>/` below the data folder, with `genders.json` in `chats/@<name>/`. Characters other than letters, digits, space, `-`, `_` and `.` in the name become `_`. Renaming a connection moves its folder.
+
+Moving the data of an older version to the *F-List* connection (quit the client first):
+
+```bash
+cd ~/.local/share/terminalchat/chats
+mkdir -p @F-List
+find . -mindepth 1 -maxdepth 1 ! -name '@*' -exec mv -n {} @F-List/ \;
+```
+
+On Windows (PowerShell):
+
+```powershell
+cd $env:LOCALAPPDATA\terminalchat\chats
+New-Item -ItemType Directory -Force '@F-List' | Out-Null
+Get-ChildItem | Where-Object { $_.Name -notlike '@*' } | Move-Item -Destination '@F-List'
+```
 
 ## Windows
 
