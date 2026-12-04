@@ -36,7 +36,7 @@ fn paste(app: &mut App, text: &str) {
         Some(Screen::Connections(connections)) => connections.paste(&text.replace('\n', " ")),
         Some(Screen::Login(login)) => {
             if let Some(field) = login.text_mut() {
-                field.push_str(text.trim());
+                field.insert_str(text.trim());
             }
         }
         Some(_) => {}

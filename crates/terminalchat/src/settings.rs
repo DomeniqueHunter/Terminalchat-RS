@@ -15,12 +15,13 @@ pub enum Field {
     Choice(&'static [&'static str]),
     /// "auto" or width x height in pixels, e.g. "8x18".
     CellSize,
+    /// Opens the list of connections instead of an editor.
+    Connections,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Effect {
     Now,
-    Reconnect,
     Login,
     Restart,
 }
@@ -29,7 +30,6 @@ impl Effect {
     pub fn note(self) -> &'static str {
         match self {
             Effect::Now => "",
-            Effect::Reconnect => "after /reconnect",
             Effect::Login => "at next login",
             Effect::Restart => "after restart",
         }
@@ -43,11 +43,8 @@ pub struct Setting {
     pub effect: Effect,
 }
 
-pub const SETTINGS: [Setting; 16] = [
-    Setting { group: "Connection", key: "server", field: Field::Text, effect: Effect::Reconnect },
-    Setting { group: "Connection", key: "protocol", field: Field::Choice(&["wss://", "ws://"]), effect: Effect::Reconnect },
-    Setting { group: "Connection", key: "endpoint", field: Field::Text, effect: Effect::Reconnect },
-    Setting { group: "Connection", key: "base_url", field: Field::Text, effect: Effect::Login },
+pub const SETTINGS: [Setting; 13] = [
+    Setting { group: "Connection", key: "connections", field: Field::Connections, effect: Effect::Now },
     Setting { group: "Start", key: "default_channels", field: Field::List, effect: Effect::Login },
     Setting { group: "Start", key: "password_storage", field: Field::Choice(&crate::secrets::METHODS), effect: Effect::Now },
     Setting { group: "Display", key: "show_sidebar", field: Field::Bool, effect: Effect::Now },
@@ -71,10 +68,10 @@ pub fn setting(key: &str) -> Option<&'static Setting> {
 /// The value as shown and edited on the settings page.
 pub fn value(config: &Config, key: &str) -> String {
     match key {
-        "server" => config.server.clone(),
-        "protocol" => config.protocol.clone(),
-        "endpoint" => config.endpoint.clone(),
-        "base_url" => config.base_url.clone(),
+        "connections" => match config.connections().len() {
+            0 => "none, enter: add one".into(),
+            count => format!("{} ({count} saved)", if config.active_connection.is_empty() { "none active" } else { &config.active_connection }),
+        },
         "default_channels" => config.default_channels.join(", "),
         "password_storage" => config.storage().to_string(),
         "show_sidebar" => config.show_sidebar.to_string(),
@@ -106,19 +103,10 @@ pub fn apply(config: &mut Config, key: &str, text: &str) -> Result<(), String> {
     match setting.field {
         Field::Text if key != "data_dir" && text.is_empty() => return Err("must not be empty".into()),
         Field::Choice(choices) if !choices.contains(&text) => return Err(format!("one of {}", choices.join(", "))),
+        Field::Connections => return Err("edited in the list of connections".into()),
         _ => {}
     }
     match key {
-        "server" => config.server = text.to_string(),
-        "protocol" => config.protocol = text.to_string(),
-        "endpoint" => config.endpoint = text.to_string(),
-        "base_url" => {
-            let lowered = text.to_lowercase();
-            if !lowered.starts_with("http://") && !lowered.starts_with("https://") {
-                return Err("must start with http:// or https://".into());
-            }
-            config.base_url = text.trim_end_matches('/').to_string();
-        }
         "default_channels" => {
             config.default_channels = text.split(',').map(str::trim).filter(|name| !name.is_empty()).map(String::from).collect();
         }
@@ -190,10 +178,6 @@ mod tests {
     fn every_setting_reads_back_what_was_written() {
         let mut config = Config::default();
         let values = [
-            ("server", "example.net"),
-            ("protocol", "ws://"),
-            ("endpoint", "/chat3"),
-            ("base_url", "http://localhost"),
             ("default_channels", "Frontpage, Helpdesk"),
             ("password_storage", "onetime"),
             ("show_sidebar", "true"),
@@ -207,7 +191,7 @@ mod tests {
             ("log_keep_days", "30"),
             ("data_dir", "/tmp/terminalchat"),
         ];
-        assert_eq!(values.len(), SETTINGS.len());
+        assert_eq!(values.len(), SETTINGS.iter().filter(|setting| setting.field != Field::Connections).count());
         for (key, text) in values {
             apply(&mut config, key, text).unwrap();
             assert_eq!(value(&config, key), text, "{key}");
@@ -219,9 +203,7 @@ mod tests {
     fn wrong_values_are_refused_and_change_nothing() {
         let mut config = Config::default();
         for (key, text) in [
-            ("server", " "),
-            ("protocol", "http://"),
-            ("base_url", "localhost"),
+            ("connections", "Mock"),
             ("eicon_height", "0"),
             ("eicon_height", "21"),
             ("eicon_max_age_hours", "-1"),

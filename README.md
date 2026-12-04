@@ -64,11 +64,11 @@ Without a complete `config.json` a login screen appears. `/help` lists commands,
 
 ## Connections
 
-Any number of servers can be saved as connections: f-list.net or any server that speaks the same protocol. The login window shows the active one in its first row; `enter` there opens the list:
+Any number of servers can be saved as connections: f-list.net or any server that speaks the same protocol. The login window shows the active one in its first row, `/settings` in the row `connections`; `enter` there opens the list:
 
 | Key | Action |
 |---|---|
-| `enter` | use the selected connection |
+| `enter` | use the selected connection (from `/settings`: asks first, then disconnects and logs in there) |
 | `n` | new connection |
 | `e` | edit the selected connection |
 | `d` | delete it (asks with `y`), including its stored password; its chats stay on disk |
@@ -81,7 +81,7 @@ A connection has a name, a website URL (login ticket `<website>/json/getApiTicke
 | F-List | `https://www.f-list.net` | `wss://chat.f-list.net/chat2` |
 | Mock | `http://localhost` | `ws://localhost/chat2` |
 
-Each connection keeps its own account, character and stored password. They are saved in `config.json` under `connections`, the active one under `active_connection`; its values are also written to the old top-level keys (`account`, `server`, `base_url` and so on), which the Python version reads. A config from before 0.10.0 gets one connection called *F-List* from its values. Every connection can be deleted; without any, the login opens the form with the f-list.net values filled in. Images and eicons always come from static.f-list.net.
+In the form, `tab`/up/down move between the fields; in a field left/right, home/end, backspace and delete edit at the cursor (the same works in the login fields). A changed chat URL of the active connection counts after `/reconnect`. Each connection keeps its own account, character and stored password. They are saved in `config.json` under `connections`, the active one under `active_connection`; its values are also written to the old top-level keys (`account`, `server`, `base_url` and so on), which the Python version reads. A config from before 0.10.0 gets one connection called *F-List* from its values. Every connection can be deleted; without any, the login opens the form with the f-list.net values filled in. Images and eicons always come from static.f-list.net.
 
 Chats are kept per connection in `chats/@<name>/<character>/` below the data folder, with `genders.json` in `chats/@<name>/`. Characters other than letters, digits, space, `-`, `_` and `.` in the name become `_`. Renaming a connection moves its folder.
 
@@ -119,7 +119,7 @@ Get-ChildItem | Where-Object { $_.Name -notlike '@*' } | Move-Item -Destination 
 
 `/settings` opens the settings page with two tabs (switch with `tab`):
 
-- **General**: every entry of `config.json` except account, password and character (those go through the login and `/char`). Switches and choices change with `enter` or `space`, other values are edited in the row. Entries that count only later say so: connection after `/reconnect`, `default_channels` at the next login, `eicons`, `cell_size` and `data_dir` after a restart. A changed `data_dir` does not move existing data.
+- **General**: every entry of `config.json` except account, password and character (those go through the login and `/char`). Switches and choices change with `enter` or `space`, other values are edited in the row. `connections` opens the list of connections (see [Connections](#connections)). Entries that count only later say so: `default_channels` at the next login, `eicons`, `cell_size` and `data_dir` after a restart. A changed `data_dir` does not move existing data.
 - **Colors**: all entries of the block `colors` with a preview. `enter` opens the editor: the value as text, a color picker for color and background (`left`/`right`, `none` for no color), check boxes for bold, dim, italic, underline, strike and reverse (`space`), and a preview. Text and picker follow each other.
 
 The mouse works too: a click on a tab switches, a click on a row chooses it and a second click changes it; in the color editor a click picks a swatch, toggles a check box or focuses a part.

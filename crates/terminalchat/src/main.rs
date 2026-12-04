@@ -6,6 +6,7 @@ mod config;
 mod events;
 mod images;
 mod input;
+mod line_edit;
 mod notes;
 mod secrets;
 mod notes_view;

@@ -571,29 +571,54 @@ impl App {
     // ---------------------------------------------------------------- connections
 
     pub fn open_connections(&mut self) {
-        self.screens.push(Screen::Connections(crate::screens::ConnectionsScreen::new(&self.config)));
+        let mut screen = crate::screens::ConnectionsScreen::new(&self.config);
+        screen.ask_switch = !self.has_login();
+        self.screens.push(Screen::Connections(screen));
     }
 
-    /// Shows the active connection and its account in the login window.
+    fn has_login(&self) -> bool {
+        self.screens.iter().any(|screen| matches!(screen, Screen::Login(_)))
+    }
+
+    /// Shows the active connection in the login window and the settings page.
     fn update_login_connection(&mut self) {
         let name = self.config.active_connection.clone();
         let account = self.config.account.clone();
         for screen in &mut self.screens {
-            if let Screen::Login(login) = screen {
-                login.switch_connection(&name, &account);
-                login.message.clear();
+            match screen {
+                Screen::Login(login) => {
+                    login.switch_connection(&name, &account);
+                    login.message.clear();
+                }
+                Screen::Settings(settings) => settings.refresh(&self.config),
+                _ => {}
             }
         }
     }
 
-    /// Makes a connection active; the ticket and characters of the last server are dropped.
+    /// Ends the session of the active connection: ticket, characters and notes belong to its server.
+    fn leave_connection(&mut self) {
+        self.shutdown_client();
+        self.ticket.clear();
+        self.ticket_time = None;
+        self.characters.clear();
+        self.notes_session = None;
+        self.sub_title = "offline".into();
+    }
+
+    /// From the settings page the session ends: back to the start, with the stored password of
+    /// the connection now active, or the login.
+    fn restart_with_connection(&mut self) {
+        self.screens.retain(|screen| !matches!(screen, Screen::Settings(_) | Screen::Connections(_)));
+        self.reset_view();
+        self.restore_password();
+    }
+
+    /// Makes a connection active.
     pub fn select_connection(&mut self, name: &str) {
-        if !self.config.active_connection.eq_ignore_ascii_case(name) {
-            self.shutdown_client();
-            self.ticket.clear();
-            self.ticket_time = None;
-            self.characters.clear();
-            self.notes_session = None;
+        let switching = !self.config.active_connection.eq_ignore_ascii_case(name);
+        if switching {
+            self.leave_connection();
             self.config.select(name);
             if let Err(error) = self.config.save() {
                 self.warn(error.to_string());
@@ -602,7 +627,11 @@ impl App {
         if matches!(self.screens.last(), Some(Screen::Connections(_))) {
             self.screens.pop();
         }
-        self.update_login_connection();
+        if switching && !self.has_login() {
+            self.restart_with_connection();
+        } else {
+            self.update_login_connection();
+        }
     }
 
     pub fn save_connection(&mut self, original: Option<String>, name: &str, base_url: &str, chat_url: &str) {
@@ -628,11 +657,26 @@ impl App {
                 self.warn(format!("Could not move {}: {error}", old_folder.display()));
             }
         }
-        if original.as_deref().is_some_and(|original| original.eq_ignore_ascii_case(&self.config.active_connection) || name.trim().eq_ignore_ascii_case(&self.config.active_connection)) {
+        // the ticket belongs to the website it came from
+        if before.base_url != self.config.base_url {
             self.ticket.clear();
             self.ticket_time = None;
         }
-        self.select_connection(name.trim());
+        if self.has_login() {
+            self.select_connection(name.trim());
+            return;
+        }
+        let edited_active = name.trim().eq_ignore_ascii_case(&self.config.active_connection);
+        if let Some(Screen::Connections(screen)) = self.screens.last_mut() {
+            screen.form = None;
+            screen.refresh(&self.config);
+            screen.message = if edited_active && before.websocket_url() != self.config.websocket_url() {
+                format!("{} saved, the chat URL counts after /reconnect", name.trim())
+            } else {
+                format!("{} saved", name.trim())
+            };
+        }
+        self.update_login_connection();
     }
 
     /// The chats folder of a connection, relative to the data folder.
@@ -650,14 +694,14 @@ impl App {
             tokio::task::spawn_blocking(move || crate::secrets::system_forget(&secret_id));
         }
         if was_active {
-            self.shutdown_client();
-            self.ticket.clear();
-            self.ticket_time = None;
-            self.characters.clear();
-            self.notes_session = None;
+            self.leave_connection();
         }
         if let Err(error) = self.config.save() {
             self.warn(error.to_string());
+        }
+        if was_active && !self.has_login() {
+            self.restart_with_connection();
+            return;
         }
         if let Some(Screen::Connections(screen)) = self.screens.last_mut() {
             screen.refresh(&self.config);
@@ -2158,7 +2202,6 @@ impl App {
             "eicon_height" => self.images.set_eicon_rows(self.config.eicon_height),
             "eicon_animate" => self.images.animate = self.config.eicon_animate,
             "eicon_max_age_hours" => self.images.set_max_age(self.config.eicon_max_age_hours),
-            "base_url" => fchat::site::set_base_url(&self.config.base_url),
             _ => {}
         }
         let effect = crate::settings::setting(key).map(|setting| setting.effect.note()).unwrap_or_default();
@@ -2184,10 +2227,10 @@ impl App {
     pub fn reset_tab(&mut self, tab: crate::screens::Tab) -> Result<String, String> {
         match tab {
             crate::screens::Tab::General => {
-                for setting in crate::settings::SETTINGS.iter() {
+                for setting in crate::settings::SETTINGS.iter().filter(|setting| setting.field != crate::settings::Field::Connections) {
                     self.change_setting(setting.key, &crate::settings::default_value(setting.key))?;
                 }
-                Ok("General settings back to default (connection after /reconnect, eicons, cell_size and data_dir after restart)".into())
+                Ok("General settings back to default (eicons, cell_size and data_dir after restart; connections unchanged)".into())
             }
             crate::screens::Tab::Colors => {
                 self.config.colors = None;

@@ -713,11 +713,11 @@ fn draw_connections(frame: &mut Frame, area: Rect, screen: &crate::screens::Conn
         let mut lines = vec![Line::default()];
         for (index, label) in crate::screens::CONNECTION_FIELDS.iter().enumerate() {
             let style = if index == form.focus { reversed() } else { Style::default() };
-            let value = &form.values[index];
-            let shown: String = value.chars().skip(value.chars().count().saturating_sub(width.saturating_sub(1))).collect();
-            lines.push(Line::from(vec![Span::styled(format!(" {label:<10}"), dim()), Span::styled(format!(" {shown:<width$}"), style)]));
+            let (shown, column) = form.values[index].view(width.saturating_sub(1), None);
+            let padding = " ".repeat(width.saturating_sub(text_width(&shown)));
+            lines.push(Line::from(vec![Span::styled(format!(" {label:<10}"), dim()), Span::styled(format!(" {shown}{padding}"), style)]));
             if index == form.focus {
-                *cursor = Some((inner.x + 12 + text_width(&shown) as u16, inner.y + 1 + index as u16));
+                *cursor = Some((inner.x + 12 + column as u16, inner.y + 1 + index as u16));
             }
         }
         lines.push(Line::from(Span::styled(" Website: login ticket, API and notes, e.g. https://www.f-list.net", dim())));
@@ -783,20 +783,30 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
             let inner = modal(frame, outer, title);
             let mut lines = vec![Line::default()];
             if login.mode != LoginMode::Login {
-                lines.push(Line::from(vec![Span::styled(format!("{:<10}", "Account"), dim()), Span::raw(format!(" {}", login.account))]));
+                lines.push(Line::from(vec![Span::styled(format!("{:<10}", "Account"), dim()), Span::raw(format!(" {}", login.account.text()))]));
             }
             let first_field_row = lines.len() as u16;
+            let mut cursor_column = None;
             for field in &fields {
                 let focused = *field == login.focus;
                 let style = if focused { reversed() } else { Style::default() };
                 let (label, value) = match field {
                     LoginField::Connection if login.connection.is_empty() => ("Connection", "(none, press enter)".to_string()),
                     LoginField::Connection => ("Connection", format!("{} \u{25be}", login.connection)),
-                    LoginField::Account => ("Account", login.account.clone()),
-                    LoginField::Password => ("Password", "*".repeat(login.password.chars().count())),
-                    LoginField::Master => ("Master", "*".repeat(login.master.chars().count())),
-                    LoginField::Repeat => ("Repeat", "*".repeat(login.repeat.chars().count())),
                     LoginField::Storage => ("Keep it", format!("\u{2039} {} \u{203a}", login.method())),
+                    LoginField::Account | LoginField::Password | LoginField::Master | LoginField::Repeat => {
+                        let (label, text, mask) = match field {
+                            LoginField::Account => ("Account", &login.account, None),
+                            LoginField::Password => ("Password", &login.password, Some('*')),
+                            LoginField::Master => ("Master", &login.master, Some('*')),
+                            _ => ("Repeat", &login.repeat, Some('*')),
+                        };
+                        let (shown, column) = text.view(30, mask);
+                        if focused {
+                            cursor_column = Some(column);
+                        }
+                        (label, shown)
+                    }
                 };
                 lines.push(Line::from(vec![Span::styled(format!("{label:<10}"), dim()), Span::styled(format!(" {value:<30} "), style)]));
             }
@@ -816,15 +826,8 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
             };
             footer(frame, outer, hint);
             let row = fields.iter().position(|field| *field == login.focus).unwrap_or(0) as u16;
-            let length = match login.focus {
-                LoginField::Account => Some(login.account.chars().count()),
-                LoginField::Password => Some(login.password.chars().count()),
-                LoginField::Master => Some(login.master.chars().count()),
-                LoginField::Repeat => Some(login.repeat.chars().count()),
-                LoginField::Storage | LoginField::Connection => None,
-            };
-            if let (Some(length), false) = (length, login.busy) {
-                cursor = Some((inner.x + 11 + length.min(30) as u16, inner.y + first_field_row + row));
+            if let (Some(column), false) = (cursor_column, login.busy) {
+                cursor = Some((inner.x + 11 + column as u16, inner.y + first_field_row + row));
             }
         }
         Screen::Connections(connections) => draw_connections(frame, area, connections, &mut cursor),
