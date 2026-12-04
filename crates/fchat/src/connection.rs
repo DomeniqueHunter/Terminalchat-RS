@@ -19,6 +19,8 @@ use crate::opcode;
 
 pub const SEND_INTERVAL: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The server pings every 30 seconds; this long without any data means the link is dead.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerMessage {
@@ -100,7 +102,11 @@ impl Connection {
         let reader_events = event_tx.clone();
         let reader = tokio::spawn(async move {
             let reason = loop {
-                match stream.next().await {
+                // a dead link (cable, Wi-Fi, suspended VM) never closes the socket by itself
+                let Ok(next) = timeout(READ_TIMEOUT, stream.next()).await else {
+                    break "No data from the server for 60 seconds".to_string();
+                };
+                match next {
                     Some(Ok(Message::Text(text))) => {
                         if let Some(message) = parse_message(text.as_str()) {
                             if reader_events.send(Event::Message(message)).is_err() {

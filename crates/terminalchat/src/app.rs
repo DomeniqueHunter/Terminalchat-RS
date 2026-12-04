@@ -124,6 +124,16 @@ pub struct Reconnect {
     pub in_flight: bool,
 }
 
+/// An own message the server may not have received yet.
+pub struct Unconfirmed {
+    pub chat_id: String,
+    pub text: String,
+    pub sent: Instant,
+}
+
+/// Data from the server this long after a message means the link was still up when it went out.
+const DELIVERY_GRACE: Duration = Duration::from_secs(2);
+
 /// Clickable areas of the last drawn frame.
 #[derive(Default)]
 pub struct Regions {
@@ -181,6 +191,7 @@ pub struct App {
     pub last_ad: HashMap<String, Instant>,
     pub descriptions: HashMap<String, String>,
     pub last_error: Option<i64>,
+    pub unconfirmed: Vec<Unconfirmed>,
     pub joining: HashSet<String>,
     pub pending_open: HashSet<String>,
     pub pending_create: HashSet<String>,
@@ -260,6 +271,7 @@ impl App {
             last_ad: HashMap::new(),
             descriptions: HashMap::new(),
             last_error: None,
+            unconfirmed: Vec::new(),
             joining: HashSet::new(),
             pending_open: HashSet::new(),
             pending_create: HashSet::new(),
@@ -742,6 +754,7 @@ impl App {
         self.generation += 1;
         self.conn = None;
         self.pending_open.clear();
+        self.unconfirmed.clear();
         self.forget_channels();
     }
 
@@ -827,7 +840,8 @@ impl App {
         self.conn = None;
         self.forget_channels();
         self.sub_title = "disconnected".into();
-        self.log_console("Connection to the chat server lost");
+        self.log_console(&format!("Connection to the chat server lost: {reason}"));
+        self.report_unconfirmed();
         if self.last_error.is_some_and(|number| NO_RECONNECT_ERRORS.contains(&number)) {
             self.log_console("Not reconnecting automatically after this error, use /reconnect");
             self.notify_titled("", "Connection to the chat server lost, use /reconnect", Severity::Error, 15);
@@ -897,6 +911,8 @@ impl App {
         match event {
             fchat::Event::Closed(reason) => self.connection_lost(&reason),
             fchat::Event::Message(message) => {
+                let now = Instant::now();
+                self.unconfirmed.retain(|item| now.duration_since(item.sent) < DELIVERY_GRACE);
                 let data = clean_data(message.data);
                 self.handle_message(&message.op, data);
             }
@@ -1410,7 +1426,28 @@ impl App {
         }
         let line = self.store.append(&chat, &self.character, message);
         self.show_line(chat_id, &line, true);
+        self.remember_unconfirmed(chat_id, message);
         true
+    }
+
+    fn remember_unconfirmed(&mut self, chat_id: &str, text: &str) {
+        self.unconfirmed.push(Unconfirmed { chat_id: chat_id.to_string(), text: text.to_string(), sent: Instant::now() });
+    }
+
+    /// After a lost connection: marks the own messages sent after the last sign of life.
+    fn report_unconfirmed(&mut self) {
+        let items = std::mem::take(&mut self.unconfirmed);
+        if !items.is_empty() {
+            self.warn(format!("{} message(s) possibly not delivered, see the chat log", items.len()));
+        }
+        for item in items {
+            let Some(chat) = self.store.get(&item.chat_id).cloned() else { continue };
+            let short: String = item.text.chars().take(60).collect();
+            let short = if short.len() < item.text.len() { format!("{short}...") } else { short };
+            let line = self.store.append(&chat, "System", &format!("(possibly not delivered) {short}"));
+            self.show_line(&item.chat_id, &line, true);
+            self.log_console(&format!("Possibly not delivered to {}: {short}", chat.title));
+        }
     }
 
     pub fn ad_wait_seconds(&self, code: &str) -> u64 {
@@ -1430,6 +1467,7 @@ impl App {
         self.last_ad.insert(chat.key.to_lowercase(), Instant::now());
         let line = self.store.append(&chat, &format!("{AD_PREFIX}{}", self.character), message);
         self.show_line(chat_id, &line, true);
+        self.remember_unconfirmed(chat_id, message);
     }
 
     pub fn roll(&mut self, chat_id: &str, dice: &str) {
