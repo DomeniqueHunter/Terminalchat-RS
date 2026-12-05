@@ -165,6 +165,8 @@ pub struct App {
     pub conn: Option<Connection>,
     pub generation: u64,
     pub online: bool,
+    /// Whether this session was online before, so a new connection is a reconnect.
+    was_online: bool,
     pub sub_title: String,
     pub character: String,
     pub characters: Vec<String>,
@@ -250,6 +252,7 @@ impl App {
             conn: None,
             generation: 0,
             online: false,
+            was_online: false,
             sub_title: "offline".into(),
             character,
             characters: Vec::new(),
@@ -731,33 +734,29 @@ impl App {
         }
     }
 
-    /// Logs in for the chat: the login window always asks the server, otherwise the saved login is used.
+    /// Logs in for the chat. The chat server takes a ticket only once, so every chat login gets a
+    /// new one; the API calls go on with it.
     pub fn spawn_ticket(&mut self, purpose: TicketPurpose) {
         let tx = self.tx.clone();
-        let (session, fresh) = match &purpose {
+        let session = match &purpose {
             TicketPurpose::Login { account, password, .. } => {
                 let session = Session::new(account, password, &crate::config::secret_id(account, &self.config.base_url));
                 self.login_session = Some(session.clone());
-                (session, true)
+                session
             }
-            _ => (self.session(), false),
+            _ => self.session(),
         };
         if matches!(purpose, TicketPurpose::Startup) {
             self.sub_title = "logging in...".into();
         }
         tokio::spawn(async move {
-            let result = if fresh { session.fresh_login().await } else { session.login().await };
+            let result = session.fresh_login().await;
             let _ = tx.send(AppEvent::Ticket(purpose, result));
         });
     }
 
-    /// Connects with the saved ticket, or logs in first.
     pub fn begin_session(&mut self) {
-        if !self.character.is_empty() && self.session().current_ticket().is_some() {
-            self.start_connection();
-        } else {
-            self.spawn_ticket(TicketPurpose::Startup);
-        }
+        self.spawn_ticket(TicketPurpose::Startup);
     }
 
     pub fn start_connection(&mut self) {
@@ -766,9 +765,6 @@ impl App {
         self.conn = None;
         self.online = false;
         self.sub_title = "connecting...".into();
-        if let Some(ticket) = self.session().current_ticket() {
-            self.ticket = ticket;
-        }
         let identity = Identity {
             account: self.config.account.clone(),
             ticket: self.ticket.clone(),
@@ -920,6 +916,7 @@ impl App {
     pub fn shutdown_client(&mut self) {
         self.save_files();
         self.online = false;
+        self.was_online = false;
         self.reconnect = None;
         self.generation += 1;
         self.conn = None;
@@ -1302,7 +1299,9 @@ impl App {
         if !self.own_status.is_default() {
             self.send_status();
         }
-        let was_reconnect = self.reconnect.take().is_some();
+        // a first connection that needed a second attempt still joins the pins and default channels
+        let was_reconnect = self.reconnect.take().is_some() && self.was_online;
+        self.was_online = true;
         self.send(opcode::LIST_OFFICIAL_CHANNELS, None);
         self.send(opcode::LIST_PRIVATE_CHANNELS, None);
         if was_reconnect {

@@ -81,8 +81,7 @@ impl Session {
         &self.inner.account
     }
 
-    /// The ticket in use, without asking the server.
-    pub fn current_ticket(&self) -> Option<String> {
+    fn current_ticket(&self) -> Option<String> {
         self.inner.state.lock().unwrap().login.as_ref().map(|login| login.ticket.clone()).filter(|ticket| !ticket.is_empty())
     }
 
@@ -96,7 +95,7 @@ impl Session {
         self.fetch().await
     }
 
-    /// Always a new login, e.g. from the login window.
+    /// Always a new login: the login window and every chat connection.
     pub async fn fresh_login(&self) -> fchat::Result<LoginResult> {
         let _guard = self.inner.ticket_lock.lock().await;
         self.load().await;
