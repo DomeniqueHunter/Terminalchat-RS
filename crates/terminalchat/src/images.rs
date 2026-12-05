@@ -188,9 +188,14 @@ pub struct ImageStore {
     clock: u64,
     tx: UnboundedSender<AppEvent>,
     client: Option<reqwest::Client>,
+    /// `cell_size` in the config: the cell size is never asked again.
+    fixed_font: bool,
+    /// Still loading at the old cell size: the result is thrown away and loads again.
+    stale: HashSet<Key>,
 }
 
-fn window_font() -> Option<(u16, u16)> {
+/// Cell size from the pixel size of the window (TIOCGWINSZ), without reading from stdin.
+pub fn window_font() -> Option<(u16, u16)> {
     let size = ratatui::crossterm::terminal::window_size().ok()?;
     if size.width == 0 || size.height == 0 || size.columns == 0 || size.rows == 0 {
         return None;
@@ -285,6 +290,16 @@ pub fn detect_picker(config: &Config) -> Option<Picker> {
     Some(picker)
 }
 
+/// The same picker for another cell size: protocol and tmux handling stay as they were.
+fn resized(old: &Picker, font: FontSize) -> Picker {
+    let picker = rebuilt(old, font);
+    if picker.tmux_detected() && !old.tmux_detected() {
+        // TERMINALCHAT_TMUX_NATIVE: the detection was switched off at the start
+        return without_tmux(&picker);
+    }
+    picker
+}
+
 #[allow(deprecated)]
 fn rebuilt(old: &Picker, font: FontSize) -> Picker {
     let mut picker = Picker::from_fontsize(font);
@@ -311,6 +326,8 @@ impl ImageStore {
             clock: 0,
             tx,
             client: None,
+            fixed_font: false,
+            stale: HashSet::new(),
         }
     }
 
@@ -319,6 +336,7 @@ impl ImageStore {
         self.animate = config.eicon_animate;
         self.eicon_rows = config.eicon_height.clamp(1, 20) as u16;
         self.max_age = Duration::from_secs_f64(config.eicon_max_age_hours.max(0.0) * 3600.0);
+        self.fixed_font = config.cell_size.as_deref().and_then(parse_cell_size).is_some();
         if self.picker.is_some() {
             self.client = reqwest::Client::builder().timeout(TIMEOUT).user_agent("terminalchat").build().ok();
         }
@@ -357,6 +375,26 @@ impl ImageStore {
 
     pub fn font(&self) -> (u16, u16) {
         self.picker.as_ref().map(|picker| (picker.font_size().width, picker.font_size().height)).unwrap_or(DEFAULT_FONT)
+    }
+
+    /// The terminal reports another cell size (other terminal attached to tmux, other font):
+    /// the images are scaled for the old one, so they load again and the screen is written anew.
+    /// Returns whether anything changed.
+    pub fn set_font(&mut self, width: u16, height: u16) -> bool {
+        if self.fixed_font || width == 0 || height == 0 {
+            return false;
+        }
+        let Some(picker) = &self.picker else { return false };
+        let old = picker.font_size();
+        if (old.width, old.height) == (width, height) {
+            return false;
+        }
+        self.picker = Some(resized(picker, FontSize::new(width, height)));
+        self.stale.extend(self.slots.iter().filter(|(_, slot)| matches!(slot, Slot::Loading)).map(|(key, _)| key.clone()));
+        self.slots.retain(|_, slot| matches!(slot, Slot::Loading));
+        self.animating.clear();
+        self.erase = true;
+        true
     }
 
     pub fn protocol_name(&self) -> &'static str {
@@ -422,6 +460,11 @@ impl ImageStore {
     }
 
     pub fn on_loaded(&mut self, key: Key, frames: Option<Frames>) {
+        if self.stale.remove(&key) {
+            // scaled for the old cell size
+            self.slots.remove(&key);
+            return;
+        }
         if !self.slots.contains_key(&key) {
             return;
         }
@@ -987,5 +1030,40 @@ mod tests {
         let third = draw(&mut store);
         assert_eq!(second, third, "the same frame at the same place keeps its drawing");
         assert!(second.starts_with("\x1bP"), "and that drawing has no erase");
+    }
+
+    fn sixel_store() -> ImageStore {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut store = ImageStore::new(tx);
+        store.enable_for_test();
+        store
+    }
+
+    #[test]
+    fn new_cell_size_reloads_the_images() {
+        let mut store = sixel_store();
+        let ready = Key::new(Kind::Avatar, "bob");
+        let loading = Key::new(Kind::Eicon, "cat");
+        store.insert_for_test(ready.clone(), 20, 40);
+        store.slots.insert(loading.clone(), Slot::Loading);
+        let before = store.font();
+        assert!(!store.set_font(before.0, before.1), "same size: nothing changes");
+        assert_eq!(store.status(&ready), Status::Ready);
+        assert!(store.set_font(7, 15));
+        assert_eq!(store.font(), (7, 15));
+        assert_eq!(store.protocol_name(), "sixel");
+        assert!(!store.slots.contains_key(&ready), "loads again at the new size");
+        let image = vec![(RgbaImage::from_pixel(20, 40, image::Rgba([0, 0, 0, 255])), Duration::from_millis(100))];
+        store.on_loaded(loading.clone(), Some(image));
+        assert!(!store.slots.contains_key(&loading), "a result for the old size is dropped");
+    }
+
+    #[test]
+    fn configured_cell_size_stays() {
+        let mut store = sixel_store();
+        store.fixed_font = true;
+        let before = store.font();
+        assert!(!store.set_font(7, 15));
+        assert_eq!(store.font(), before);
     }
 }

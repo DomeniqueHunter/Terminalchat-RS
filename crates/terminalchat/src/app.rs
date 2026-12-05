@@ -60,8 +60,9 @@ pub enum AppEvent {
     /// The gender of a character read from its profile, for the name color.
     Gender(String, Option<String>),
     Image(Key, Option<Frames>),
-    /// Whether a tmux client is attached (animations pause while detached).
-    Attached(bool, u16, u16),
+    /// Whether a tmux client is attached (animations pause while detached), where the pane sits
+    /// and the cell size in pixels of the client, if tmux knows it.
+    Attached(bool, u16, u16, Option<(u16, u16)>),
     /// SIGTERM or SIGHUP: quit cleanly, e.g. for `./build.sh --restart`.
     Quit,
 }
@@ -1025,25 +1026,55 @@ impl App {
         }
     }
 
+    /// Asks tmux in the background whether a client is attached, where the pane sits and how big
+    /// a cell of the client is. Answers with `AppEvent::Attached`.
+    pub fn query_tmux(&self) {
+        if !self.images.enabled() || std::env::var_os("TMUX").is_none() {
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let format = "#{session_attached} #{pane_left} #{pane_top} #{client_cell_width} #{client_cell_height}";
+            let output = std::process::Command::new("tmux").args(["display-message", "-p", format]).output();
+            if let Ok(output) = output {
+                let (attached, left, top, cell) = parse_tmux_state(&String::from_utf8_lossy(&output.stdout));
+                let _ = tx.send(AppEvent::Attached(attached, left, top, cell));
+            }
+        });
+    }
+
+    /// The terminal changed its size: maybe the cell size too (other font, other terminal).
+    pub fn on_resize(&mut self) {
+        if !self.images.enabled() {
+            return;
+        }
+        if std::env::var_os("TMUX").is_some() {
+            self.query_tmux();
+        } else if let Some((width, height)) = crate::images::window_font() {
+            self.images.set_font(width, height);
+        }
+    }
+
+    /// Answer of `query_tmux`. On attaching, the client may be another terminal with other cells.
+    pub fn on_attached(&mut self, attached: bool, left: u16, top: u16, cell: Option<(u16, u16)>) {
+        self.images.attached = attached;
+        self.images.set_pane(left, top);
+        if !attached {
+            return;
+        }
+        // tmux older than 3.4 does not know the cell size; it passes the pixels on in TIOCGWINSZ
+        if let Some((width, height)) = cell.or_else(crate::images::window_font) {
+            self.images.set_font(width, height);
+        }
+    }
+
     /// Called every second.
     pub fn on_tick(&mut self) {
         let now = Instant::now();
         self.toasts.retain(|toast| toast.expires > now);
         self.ticks += 1;
-        if self.ticks.is_multiple_of(5) && self.images.enabled() && std::env::var_os("TMUX").is_some() {
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let format = "#{session_attached} #{pane_left} #{pane_top}";
-                let output = std::process::Command::new("tmux").args(["display-message", "-p", format]).output();
-                if let Ok(output) = output {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    let mut fields = text.split_whitespace();
-                    let attached = fields.next().and_then(|field| field.parse::<u32>().ok()).is_some_and(|count| count > 0);
-                    let left = fields.next().and_then(|field| field.parse::<u16>().ok()).unwrap_or(0);
-                    let top = fields.next().and_then(|field| field.parse::<u16>().ok()).unwrap_or(0);
-                    let _ = tx.send(AppEvent::Attached(attached, left, top));
-                }
-            });
+        if self.ticks.is_multiple_of(5) {
+            self.query_tmux();
         }
 
         if let Some(state) = &self.reconnect {
@@ -2249,5 +2280,29 @@ impl App {
         crate::colors::reset(&mut self.config.colors, path);
         self.config.save().map_err(|error| error.to_string())?;
         Ok(format!("{path} back to default"))
+    }
+}
+
+/// "attached left top [cell_width cell_height]" from `tmux display-message`.
+fn parse_tmux_state(text: &str) -> (bool, u16, u16, Option<(u16, u16)>) {
+    let mut fields = text.split_whitespace();
+    let attached = fields.next().and_then(|field| field.parse::<u32>().ok()).is_some_and(|count| count > 0);
+    let left = fields.next().and_then(|field| field.parse::<u16>().ok()).unwrap_or(0);
+    let top = fields.next().and_then(|field| field.parse::<u16>().ok()).unwrap_or(0);
+    let width = fields.next().and_then(|field| field.parse::<u16>().ok()).filter(|value| *value > 0);
+    let height = fields.next().and_then(|field| field.parse::<u16>().ok()).filter(|value| *value > 0);
+    (attached, left, top, width.zip(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_state_is_parsed() {
+        assert_eq!(parse_tmux_state("1 0 2 9 18\n"), (true, 0, 2, Some((9, 18))));
+        assert_eq!(parse_tmux_state("0 3 4  \n"), (false, 3, 4, None));
+        assert_eq!(parse_tmux_state("1 0 0 0 0"), (true, 0, 0, None));
+        assert_eq!(parse_tmux_state(""), (false, 0, 0, None));
     }
 }

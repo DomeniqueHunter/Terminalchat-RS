@@ -136,10 +136,7 @@ fn handle(app: &mut App, event: AppEvent) {
         AppEvent::PasswordStored(result) => app.on_password_stored(result),
         AppEvent::Gender(name, gender) => app.on_gender(&name, gender),
         AppEvent::Image(key, frames) => app.images.on_loaded(key, frames),
-        AppEvent::Attached(attached, left, top) => {
-            app.images.attached = attached;
-            app.images.set_pane(left, top);
-        }
+        AppEvent::Attached(attached, left, top, cell) => app.on_attached(attached, left, top, cell),
         AppEvent::Quit => app.should_quit = true,
     }
 }
