@@ -2,8 +2,10 @@
 //! them, so this uses the same calls as the website: a web login with cookies, the JSON calls
 //! `notes-get`, `notes-send` and `notes-trash`, and the note page for the text.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::cookie::{CookieStore, Jar};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -39,6 +41,7 @@ pub struct NoteHeader {
 #[derive(Clone)]
 pub struct NotesSession {
     client: reqwest::Client,
+    jar: Arc<Jar>,
     /// The characters of the account with their ids, sorted by name.
     pub characters: Vec<(String, u64)>,
 }
@@ -51,16 +54,40 @@ fn temporary(error: reqwest::Error) -> Error {
     Error::Temporary(format!("f-list.net: {error}"))
 }
 
+fn site_url() -> Result<reqwest::Url> {
+    reqwest::Url::parse(&site()).map_err(|error| Error::Rejected(format!("{}: {error}", site())))
+}
+
+fn client_with(jar: &Arc<Jar>) -> Result<reqwest::Client> {
+    reqwest::Client::builder().cookie_provider(jar.clone()).timeout(TIMEOUT).user_agent("terminalchat").build().map_err(temporary)
+}
+
 impl NotesSession {
     /// Logs in on the website with the account and password of the chat.
     pub async fn login(account: &str, password: &str) -> Result<NotesSession> {
-        let client = reqwest::Client::builder().cookie_store(true).timeout(TIMEOUT).user_agent("terminalchat").build().map_err(temporary)?;
+        let jar = Arc::new(Jar::default());
+        let client = client_with(&jar)?;
         let start = client.get(site()).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         let token = input_value(&start, "csrf_token").ok_or_else(|| Error::Temporary("f-list.net: no login form found".into()))?;
         let form = [("csrf_token", token.as_str()), ("username", account), ("password", password)];
         let page = client.post(format!("{}/action/script_login.php", site())).form(&form).send().await.map_err(temporary)?.text().await.map_err(temporary)?;
         let characters = character_data(&page).ok_or_else(|| Error::Rejected("f-list.net: website login failed".into()))?;
-        Ok(NotesSession { client, characters })
+        Ok(NotesSession { client, jar, characters })
+    }
+
+    /// A session from saved cookies (`name=value; name=value`), without a new login.
+    pub fn restore(cookies: &str, characters: Vec<(String, u64)>) -> Result<NotesSession> {
+        let url = site_url()?;
+        let jar = Arc::new(Jar::default());
+        for cookie in cookies.split(';').map(str::trim).filter(|cookie| cookie.contains('=')) {
+            jar.add_cookie_str(cookie, &url);
+        }
+        Ok(NotesSession { client: client_with(&jar)?, jar, characters })
+    }
+
+    /// The cookies of the website, to keep the session for the next start.
+    pub fn cookies(&self) -> String {
+        site_url().ok().and_then(|url| self.jar.cookies(&url)).and_then(|value| value.to_str().ok().map(str::to_string)).unwrap_or_default()
     }
 
     /// One page of a folder, newest first, and the number of notes in the folder.
@@ -390,6 +417,15 @@ pub fn decode_entities(text: &str) -> String {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn restored_cookies_are_given_back() {
+        let session = NotesSession::restore("FLS=abc; other=1", vec![("Zed".into(), 7)]).unwrap();
+        let cookies = session.cookies();
+        assert!(cookies.contains("FLS=abc"));
+        assert!(cookies.contains("other=1"));
+        assert_eq!(session.character_id("zed"), Some(7));
+    }
 
     #[test]
     fn the_login_form_and_the_token_are_found() {

@@ -37,13 +37,13 @@ pub fn describe(method: &str) -> &'static str {
     }
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
     getrandom::getrandom(&mut bytes).expect("no random numbers from the system");
     bytes
 }
 
-fn seal(key: &[u8; 32], plain: &str) -> Vec<u8> {
+pub(crate) fn seal(key: &[u8; 32], plain: &str) -> Vec<u8> {
     let nonce = random::<12>();
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
     let mut out = nonce.to_vec();
@@ -51,7 +51,7 @@ fn seal(key: &[u8; 32], plain: &str) -> Vec<u8> {
     out
 }
 
-fn open(key: &[u8; 32], data: &[u8]) -> Option<String> {
+pub(crate) fn open(key: &[u8; 32], data: &[u8]) -> Option<String> {
     if data.len() < 12 {
         return None;
     }
@@ -66,6 +66,11 @@ fn master_key(master: &str, salt: &[u8]) -> [u8; 32] {
     let mut key = [0u8; 32];
     argon2::Argon2::default().hash_password_into(master.as_bytes(), salt, &mut key).expect("valid argon2 parameters");
     key
+}
+
+/// Key for files that only the owner of the password may read, e.g. the saved login.
+pub(crate) fn password_key(password: &str, salt: &[u8]) -> [u8; 32] {
+    master_key(password, salt)
 }
 
 /// The password encrypted with the master password, as text for config.json.
@@ -125,7 +130,11 @@ pub fn onetime_persists() -> bool {
 
 pub fn onetime_save(account: &str, password: &str) -> Result<(), String> {
     let Some(key) = onetime_key(account) else { return Ok(()) };
-    let path = onetime_file(account);
+    write_private(&onetime_file(account), &seal(&key, password))
+}
+
+/// Writes a file that only the user may read, in a folder only the user may enter.
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         #[cfg(unix)]
@@ -134,11 +143,11 @@ pub fn onetime_save(account: &str, password: &str) -> Result<(), String> {
             let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
         }
     }
-    fs::write(&path, seal(&key, password)).map_err(|error| format!("{}: {error}", path.display()))?;
+    fs::write(path, data).map_err(|error| format!("{}: {error}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }

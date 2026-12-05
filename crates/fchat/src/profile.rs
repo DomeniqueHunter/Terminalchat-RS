@@ -7,7 +7,6 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
 const MAPPING_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const KINK_CHOICES: [&str; 4] = ["fave", "yes", "maybe", "no"];
 
@@ -156,11 +155,7 @@ pub fn build_profile(data: &Value, mapping: &Value) -> Profile {
 }
 
 pub(crate) async fn request(endpoint: &str, form: &[(&str, &str)]) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|error| Error::Temporary(format!("Request failed: {error}")))?;
-    let response = client
+    let response = crate::http::client()
         .post(crate::site::api_url(endpoint))
         .form(form)
         .send()

@@ -9,6 +9,7 @@ mod input;
 mod line_edit;
 mod notes;
 mod secrets;
+mod session;
 mod notes_view;
 mod friends;
 mod friends_view;

@@ -10,6 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::app::AppEvent;
 use crate::input::InputBox;
 use crate::screens::Action;
+use crate::session::Session;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -21,8 +22,6 @@ pub enum Request {
 }
 
 pub enum Reply {
-    /// A fresh API ticket, for the next calls.
-    Ticket(String),
     Data(FriendData),
     Done(String),
     Failed(String),
@@ -42,32 +41,14 @@ fn done_text(request: &Request) -> String {
 }
 
 /// Runs a request, then loads all lists again. An expired ticket is renewed once.
-pub fn spawn(tx: UnboundedSender<AppEvent>, account: String, password: String, ticket: Option<String>, own: Vec<String>, request: Request) {
+pub fn spawn(tx: UnboundedSender<AppEvent>, session: Session, own: Vec<String>, request: Request) {
     tokio::spawn(async move {
         let send = |reply: Reply| {
             let _ = tx.send(AppEvent::Friends(reply));
         };
-        let renew = || async {
-            let ticket = fchat::fetch_ticket(&account, &password).await?.ticket;
-            let _ = tx.send(AppEvent::Friends(Reply::Ticket(ticket.clone())));
-            Ok::<String, fchat::Error>(ticket)
-        };
-        let result = async {
-            let mut ticket = match ticket {
-                Some(ticket) => ticket,
-                None => renew().await?,
-            };
-            let first = perform(&account, &ticket, &own, &request).await;
-            let data = match first {
-                Err(error) if error.to_string().to_lowercase().contains("ticket") => {
-                    ticket = renew().await?;
-                    perform(&account, &ticket, &own, &request).await?
-                }
-                other => other?,
-            };
-            Ok::<FriendData, fchat::Error>(data)
-        }
-        .await;
+        let account = session.account().to_string();
+        let (account_ref, own_ref, request_ref) = (&account, &own, &request);
+        let result = session.with_ticket(|ticket| async move { perform(account_ref, &ticket, own_ref, request_ref).await }).await;
         match result {
             Ok(data) => {
                 if request != Request::Load {
@@ -231,7 +212,6 @@ impl FriendsScreen {
 
     pub fn on_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Ticket(_) => {}
             Reply::Data(data) => {
                 self.data = Some(data);
                 self.loading = false;

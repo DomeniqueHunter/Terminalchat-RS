@@ -245,7 +245,7 @@ fn apply_action(app: &mut App, action: Action) {
             }
         }
         Action::Login { account, password, storage, master } => {
-            app.spawn_ticket(TicketPurpose::Login { account: account.clone(), password: password.clone(), storage, master }, account, password);
+            app.spawn_ticket(TicketPurpose::Login { account, password, storage, master });
         }
         Action::OpenConnections => app.open_connections(),
         Action::SelectConnection(name) => app.select_connection(&name),

@@ -10,6 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::app::AppEvent;
 use crate::input::InputBox;
 use crate::screens::Action;
+use crate::session::Session;
 
 /// Notes loaded per call; more follow when the selection reaches the end.
 pub const PAGE: usize = 50;
@@ -34,7 +35,6 @@ pub struct Draft {
 }
 
 pub enum Reply {
-    Session(NotesSession),
     Characters(Vec<String>),
     List { folder: Folder, offset: usize, notes: Vec<NoteHeader>, total: usize },
     Text(u64, String),
@@ -43,20 +43,16 @@ pub enum Reply {
     Failed(Request, String),
 }
 
-/// Runs one request in a task. A request with an old session that fails is tried once more
-/// after a new login, because website sessions expire.
-pub fn spawn(tx: UnboundedSender<AppEvent>, session: Option<NotesSession>, account: String, password: String, request: Request) {
+/// Runs one request in a task. A request with a saved session that fails is tried once more
+/// after a new login, because website sessions can expire.
+pub fn spawn(tx: UnboundedSender<AppEvent>, session: Session, request: Request) {
     tokio::spawn(async move {
         let result = async {
-            let fresh = session.is_none();
-            let session = match session {
-                Some(session) => session,
-                None => login(&tx, &account, &password).await?,
-            };
-            match perform(&tx, &session, &request).await {
+            let (notes, generation, fresh) = session.notes().await?;
+            match perform(&tx, &notes, &request).await {
                 Err(_) if !fresh => {
-                    let session = login(&tx, &account, &password).await?;
-                    perform(&tx, &session, &request).await
+                    let (notes, _) = session.renew_notes(generation).await?;
+                    perform(&tx, &notes, &request).await
                 }
                 other => other,
             }
@@ -66,12 +62,6 @@ pub fn spawn(tx: UnboundedSender<AppEvent>, session: Option<NotesSession>, accou
             let _ = tx.send(AppEvent::Notes(Reply::Failed(request, error.to_string())));
         }
     });
-}
-
-async fn login(tx: &UnboundedSender<AppEvent>, account: &str, password: &str) -> fchat::Result<NotesSession> {
-    let session = NotesSession::login(account, password).await?;
-    let _ = tx.send(AppEvent::Notes(Reply::Session(session.clone())));
-    Ok(session)
 }
 
 async fn perform(tx: &UnboundedSender<AppEvent>, session: &NotesSession, request: &Request) -> fchat::Result<()> {
@@ -234,7 +224,6 @@ impl NotesScreen {
 
     pub fn on_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Session(_) => {}
             Reply::Characters(names) => {
                 self.characters = names;
                 self.status.clear();

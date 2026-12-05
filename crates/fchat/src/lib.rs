@@ -3,6 +3,7 @@
 pub mod connection;
 pub mod error;
 pub mod friends;
+mod http;
 pub mod login;
 pub mod notes;
 pub mod opcode;

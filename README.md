@@ -113,6 +113,7 @@ Get-ChildItem | Where-Object { $_.Name -notlike '@*' } | Move-Item -Destination 
 - Eicons and icons of a message appear in a strip below the message (`eicon_height` rows). Click an image to copy its link. The profile (`/profile`) looks like in the Python version: a header with avatar, name and title, status, dates and link, below it the tabs Info, Description, Kinks (four columns) and Images (a grid of up to five thumbnails with their descriptions). Switch tabs with left/right, tab or a click, scroll with up/down; `o` copies the profile link, a click on a thumbnail the link of the full image. Images load when their tab is opened.
 - `/gif [on|off]` switches GIF animation (config `eicon_animate`), The cell size is measured once at start; if the measurement is wrong (SSH, tmux), set `cell_size` in config.json, e.g. `"8x18"` (pixels per cell). After zooming the font, restart the client. Animation runs only for visible images and pauses while the tmux client is detached.
 - Cache: `~/.cache/terminalchat/{eicons,avatars,thumbs}` (same as the Python version), refreshed after `eicon_max_age_hours`.
+- Login: `~/.cache/terminalchat/sessions/` keeps the API ticket and the website cookies of the notes per account, encrypted with a key from its password (file mode 600). They are used until the server rejects them, so profiles, friends and notes need no new login each time (F-List locks the login for minutes after a few in a row). `/logout` and deleting a connection remove the file.
 
 
 ## Settings
@@ -158,7 +159,7 @@ Commands: `/bookmark [name]` sets or removes a bookmark, `/friend [name]` sends 
 - `r` answers: the sender is the character that got the note, the recipient the one who wrote it, the title `Re: ...`. `n` writes a new note, sent by the chat character. In the draft `tab` walks the fields, left/right in *From* picks any character of the account, `ctrl+j` (or `ctrl+enter`) is a new line, `ctrl+e` opens the emoji picker (also in the status editor), `enter` in the message sends, `esc` cancels (asks first if there is text).
 - `d` moves a note to the trash after a confirmation (`y`).
 
-There is no API for notes; the client logs in on the website with the account and password of the chat (kept in memory only, no cookies on disk) and uses the same calls as the website. If F-List changes the website, this may break.
+There is no API for notes; the client logs in on the website with the account and password of the chat and uses the same calls as the website. If F-List changes the website, this may break.
 
 ## Colors
 

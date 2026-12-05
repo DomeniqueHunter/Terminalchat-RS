@@ -20,13 +20,13 @@ use crate::paths;
 use crate::presence::Presence;
 use crate::sanitize::{clean_data, html_unescape, is_safe_url};
 use crate::screens::{CharacterScreen, InfoScreen, LoginMode, LoginScreen, Screen};
+use crate::session::Session;
 use crate::store::{make_id, ChatStore, AD_PREFIX, CHANNEL, CONSOLE, USER};
 use crate::stores::{AdDrafts, AdSettings, GenderStore, OwnStatus, Pins};
 use crate::style::gender_style;
 
 pub const TITLE: &str = "Terminal Chat";
 pub const RECONNECT_DELAYS: [u64; 6] = [5, 15, 30, 60, 120, 300];
-const TICKET_MAX_AGE: Duration = Duration::from_secs(25 * 60);
 const LIST_REFRESH: Duration = Duration::from_secs(300);
 const GENDER_SAVE: Duration = Duration::from_secs(30);
 const TOAST_SECONDS: u64 = 6;
@@ -167,8 +167,12 @@ pub struct App {
     pub sub_title: String,
     pub character: String,
     pub characters: Vec<String>,
+    /// The ticket the chat connection was opened with.
     pub ticket: String,
-    pub ticket_time: Option<Instant>,
+    /// The saved login of the active connection, shared by all requests.
+    session: Option<Session>,
+    /// The login of the login window until it is accepted.
+    login_session: Option<Session>,
     pub bookmarks: Vec<String>,
     pub friend_pairs: Option<Vec<(String, String)>>,
     pub reconnect: Option<Reconnect>,
@@ -207,8 +211,6 @@ pub struct App {
     pub pager: Pager,
     pub images: ImageStore,
     pub screens: Vec<Screen>,
-    /// The website login of the notes window, kept while the client runs.
-    pub notes_session: Option<fchat::NotesSession>,
     pub toasts: Vec<Toast>,
     pub show_sidebar: bool,
     pub sidebar_tab: SidebarTab,
@@ -251,7 +253,8 @@ impl App {
             character,
             characters: Vec::new(),
             ticket: String::new(),
-            ticket_time: None,
+            session: None,
+            login_session: None,
             bookmarks: Vec::new(),
             friend_pairs: None,
             reconnect: None,
@@ -285,7 +288,6 @@ impl App {
             chat_draft: String::new(),
             pager: Pager::default(),
             screens: Vec::new(),
-            notes_session: None,
             toasts: Vec::new(),
             show_sidebar,
             sidebar_tab: SidebarTab::Friends,
@@ -600,9 +602,8 @@ impl App {
     fn leave_connection(&mut self) {
         self.shutdown_client();
         self.ticket.clear();
-        self.ticket_time = None;
+        self.session = None;
         self.characters.clear();
-        self.notes_session = None;
         self.sub_title = "offline".into();
     }
 
@@ -660,7 +661,7 @@ impl App {
         // the ticket belongs to the website it came from
         if before.base_url != self.config.base_url {
             self.ticket.clear();
-            self.ticket_time = None;
+            self.session = None;
         }
         if self.has_login() {
             self.select_connection(name.trim());
@@ -690,6 +691,7 @@ impl App {
         let Some(removed) = self.config.remove_connection(name) else { return };
         let secret_id = removed.secret_id();
         crate::secrets::onetime_forget(&secret_id);
+        crate::session::forget(&secret_id);
         if removed.password_storage == crate::secrets::SYSTEMSTORE {
             tokio::task::spawn_blocking(move || crate::secrets::system_forget(&secret_id));
         }
@@ -715,27 +717,45 @@ impl App {
         self.screens.push(Screen::Character(CharacterScreen::new(self.characters.clone(), &preferred)));
     }
 
-    fn ticket_is_fresh(&self) -> bool {
-        !self.ticket.is_empty() && self.ticket_time.is_some_and(|time| time.elapsed() < TICKET_MAX_AGE)
+    /// The login of the active connection; a new one when account, password or website changed.
+    fn session(&mut self) -> Session {
+        let secret_id = self.config.secret_id();
+        match &self.session {
+            Some(session) if session.matches(&self.config.account, &self.config.password, &secret_id) => session.clone(),
+            _ => {
+                let session = Session::new(&self.config.account, &self.config.password, &secret_id);
+                self.session = Some(session.clone());
+                session
+            }
+        }
     }
 
-    pub fn spawn_ticket(&mut self, purpose: TicketPurpose, account: String, password: String) {
+    /// Logs in for the chat: the login window always asks the server, otherwise the saved login is used.
+    pub fn spawn_ticket(&mut self, purpose: TicketPurpose) {
         let tx = self.tx.clone();
+        let (session, fresh) = match &purpose {
+            TicketPurpose::Login { account, password, .. } => {
+                let session = Session::new(account, password, &crate::config::secret_id(account, &self.config.base_url));
+                self.login_session = Some(session.clone());
+                (session, true)
+            }
+            _ => (self.session(), false),
+        };
         if matches!(purpose, TicketPurpose::Startup) {
             self.sub_title = "logging in...".into();
         }
         tokio::spawn(async move {
-            let result = fchat::fetch_ticket(&account, &password).await;
+            let result = if fresh { session.fresh_login().await } else { session.login().await };
             let _ = tx.send(AppEvent::Ticket(purpose, result));
         });
     }
 
-    /// Connects with the stored ticket, or fetches a new one first.
+    /// Connects with the saved ticket, or logs in first.
     pub fn begin_session(&mut self) {
-        if self.ticket_is_fresh() && !self.character.is_empty() {
+        if !self.character.is_empty() && self.session().current_ticket().is_some() {
             self.start_connection();
         } else {
-            self.spawn_ticket(TicketPurpose::Startup, self.config.account.clone(), self.config.password.clone());
+            self.spawn_ticket(TicketPurpose::Startup);
         }
     }
 
@@ -745,6 +765,9 @@ impl App {
         self.conn = None;
         self.online = false;
         self.sub_title = "connecting...".into();
+        if let Some(ticket) = self.session().current_ticket() {
+            self.ticket = ticket;
+        }
         let identity = Identity {
             account: self.config.account.clone(),
             ticket: self.ticket.clone(),
@@ -790,6 +813,7 @@ impl App {
                     self.screens.retain(|screen| !matches!(screen, Screen::Login(_)));
                     self.config.account = account;
                     self.config.password = password;
+                    self.session = self.login_session.take();
                     self.store_password(&storage, &master);
                     let preferred = self.match_character(&self.config.character).unwrap_or(login.default_character.clone());
                     self.accept_login(login);
@@ -835,7 +859,6 @@ impl App {
 
     fn accept_login(&mut self, login: LoginResult) {
         self.ticket = login.ticket;
-        self.ticket_time = Some(Instant::now());
         self.characters = login.characters;
         self.bookmarks = login.bookmarks;
         self.bookmarks.sort_by_key(|name| name.to_lowercase());
@@ -917,9 +940,11 @@ impl App {
     pub fn logout(&mut self) {
         self.shutdown_client();
         self.ticket.clear();
-        // logging out forgets the password everywhere; the chosen method stays
+        self.session = None;
+        // logging out forgets the password and the saved login everywhere; the chosen method stays
         let account = self.config.secret_id();
         crate::secrets::onetime_forget(&account);
+        crate::session::forget(&account);
         if self.config.storage() == crate::secrets::SYSTEMSTORE {
             tokio::task::spawn_blocking(move || crate::secrets::system_forget(&account));
         }
@@ -995,7 +1020,8 @@ impl App {
         }
         self.notify_titled("", "Connection to the chat server lost, reconnecting ...", Severity::Error, 10);
         if self.reconnect.is_none() {
-            self.schedule_reconnect(false);
+            // a rejected ticket is replaced right away
+            self.schedule_reconnect(self.last_error == Some(4));
         }
     }
 
@@ -1025,8 +1051,7 @@ impl App {
                 if now >= state.due {
                     self.reconnect.as_mut().unwrap().in_flight = true;
                     self.sub_title = "reconnecting...".into();
-                    let (account, password) = (self.config.account.clone(), self.config.password.clone());
-                    self.spawn_ticket(TicketPurpose::Reconnect, account, password);
+                    self.spawn_ticket(TicketPurpose::Reconnect);
                 } else {
                     let remaining = (state.due - now).as_secs() + 1;
                     self.sub_title = format!("disconnected \u{2014} reconnecting in {remaining}s (/reconnect: now)");
@@ -1284,6 +1309,12 @@ impl App {
     fn on_error(&mut self, data: &Value) {
         if let Some(number) = data.get("number").and_then(Value::as_i64) {
             self.last_error = Some(number);
+            // identification failed: the next connection needs a new ticket
+            if number == 4 {
+                if let Some(session) = &self.session {
+                    session.forget_ticket(&self.ticket);
+                }
+            }
         }
         let number = data.get("number").map(|v| v.to_string()).unwrap_or_else(|| "null".into());
         let text = format!("Error {number}: {}", text_of(data, "message"));
@@ -1848,27 +1879,13 @@ impl App {
     fn spawn_profile(&mut self, name: &str) {
         let tx = self.tx.clone();
         let name = name.to_string();
-        let account = self.config.account.clone();
-        let password = self.config.password.clone();
-        let cached = self.ticket_is_fresh().then(|| self.ticket.clone());
+        let session = self.session();
         let mapping_file = paths::cache_dir().join("mapping-list.json");
         tokio::spawn(async move {
-            let result = async {
-                let mut ticket = match cached {
-                    Some(ticket) => ticket,
-                    None => fchat::fetch_ticket(&account, &password).await.map_err(|e| e.to_string())?.ticket,
-                };
-                let first = fchat::fetch_profile(&account, &ticket, &name, &mapping_file).await;
-                match first {
-                    Err(error) if error.to_string().to_lowercase().contains("ticket") => {
-                        ticket = fchat::fetch_ticket(&account, &password).await.map_err(|e| e.to_string())?.ticket;
-                        fchat::fetch_profile(&account, &ticket, &name, &mapping_file).await.map_err(|e| e.to_string())
-                    }
-                    other => other.map_err(|e| e.to_string()),
-                }
-            }
-            .await;
-            let _ = tx.send(AppEvent::Profile(name, result));
+            let account = session.account().to_string();
+            let (account_ref, name_ref, mapping_ref) = (&account, &name, &mapping_file);
+            let result = session.with_ticket(|ticket| async move { fchat::fetch_profile(account_ref, &ticket, name_ref, mapping_ref).await }).await;
+            let _ = tx.send(AppEvent::Profile(name, result.map_err(|error| error.to_string())));
         });
     }
 
@@ -1896,8 +1913,8 @@ impl App {
     }
 
     fn friends_call(&mut self, request: crate::friends::Request) {
-        let ticket = self.ticket_is_fresh().then(|| self.ticket.clone());
-        crate::friends::spawn(self.tx.clone(), self.config.account.clone(), self.config.password.clone(), ticket, self.characters.clone(), request);
+        let session = self.session();
+        crate::friends::spawn(self.tx.clone(), session, self.characters.clone(), request);
     }
 
     /// Starts the API calls the friends window asked for.
@@ -1915,10 +1932,6 @@ impl App {
 
     pub fn on_friends_reply(&mut self, reply: crate::friends::Reply) {
         match &reply {
-            crate::friends::Reply::Ticket(ticket) => {
-                self.ticket = ticket.clone();
-                self.ticket_time = Some(Instant::now());
-            }
             crate::friends::Reply::Data(data) => {
                 self.bookmarks = data.bookmarks.clone();
                 self.presence.set_bookmarks(&self.bookmarks);
@@ -1950,19 +1963,12 @@ impl App {
         }
         let tx = self.tx.clone();
         let name = name.to_string();
-        let account = self.config.account.clone();
-        let password = self.config.password.clone();
-        let cached = self.ticket_is_fresh().then(|| self.ticket.clone());
+        let session = self.session();
         let mapping_file = paths::cache_dir().join("mapping-list.json");
         tokio::spawn(async move {
-            let ticket = match cached {
-                Some(ticket) => ticket,
-                None => match fchat::fetch_ticket(&account, &password).await {
-                    Ok(login) => login.ticket,
-                    Err(_) => return,
-                },
-            };
-            let Ok(profile) = fchat::fetch_profile(&account, &ticket, &name, &mapping_file).await else { return };
+            let account = session.account().to_string();
+            let (account_ref, name_ref, mapping_ref) = (&account, &name, &mapping_file);
+            let Ok(profile) = session.with_ticket(|ticket| async move { fchat::fetch_profile(account_ref, &ticket, name_ref, mapping_ref).await }).await else { return };
             let gender = profile.infotags.iter().flat_map(|(_, tags)| tags).find(|(label, _)| label.eq_ignore_ascii_case("gender")).map(|(_, value)| value.clone());
             let _ = tx.send(AppEvent::Gender(name, gender));
         });
@@ -2034,14 +2040,12 @@ impl App {
             }
         }
         for request in requests {
-            crate::notes::spawn(self.tx.clone(), self.notes_session.clone(), self.config.account.clone(), self.config.password.clone(), request);
+            let session = self.session();
+            crate::notes::spawn(self.tx.clone(), session, request);
         }
     }
 
     pub fn on_notes(&mut self, reply: crate::notes::Reply) {
-        if let crate::notes::Reply::Session(session) = &reply {
-            self.notes_session = Some(session.clone());
-        }
         for screen in &mut self.screens {
             if let Screen::Notes(notes) = screen {
                 notes.on_reply(reply);

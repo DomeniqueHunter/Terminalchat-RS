@@ -1,15 +1,12 @@
 //! Login against the f-list.net JSON API (or the one at the configured base URL): fetches the API ticket together with the
 //! character list, bookmarks and friends of the account.
 
-use std::time::Duration;
-
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-const TIMEOUT: Duration = Duration::from_secs(20);
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginResult {
     pub ticket: String,
     pub characters: Vec<String>,
@@ -25,10 +22,6 @@ pub async fn fetch_ticket(account: &str, password: &str) -> Result<LoginResult> 
         return Err(Error::Rejected("Account and password are required".into()));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|error| Error::Temporary(format!("Login request failed: {error}")))?;
     let form = [
         ("account", account),
         ("password", password),
@@ -36,7 +29,7 @@ pub async fn fetch_ticket(account: &str, password: &str) -> Result<LoginResult> 
         ("no_bookmarks", "false"),
         ("new_character_list", "true"),
     ];
-    let response = client
+    let response = crate::http::client()
         .post(crate::site::ticket_url())
         .form(&form)
         .send()
