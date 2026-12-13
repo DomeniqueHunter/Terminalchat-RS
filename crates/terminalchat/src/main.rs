@@ -125,6 +125,7 @@ fn handle(app: &mut App, event: AppEvent) {
     match event {
         AppEvent::Term(event) => events::handle(app, event),
         AppEvent::Tick => app.on_tick(),
+        AppEvent::LinesDue => app.step_lines(std::time::Instant::now()),
         AppEvent::Server(generation, event) => app.on_server(generation, event),
         AppEvent::Ticket(purpose, result) => app.on_ticket(purpose, result),
         AppEvent::Connected(generation, result) => app.on_connected(generation, result),

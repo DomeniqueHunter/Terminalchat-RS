@@ -43,7 +43,7 @@ pub struct Setting {
     pub effect: Effect,
 }
 
-pub const SETTINGS: [Setting; 13] = [
+pub const SETTINGS: [Setting; 14] = [
     Setting { group: "Connection", key: "connections", field: Field::Connections, effect: Effect::Now },
     Setting { group: "Start", key: "default_channels", field: Field::List, effect: Effect::Login },
     Setting { group: "Start", key: "password_storage", field: Field::Choice(&crate::secrets::METHODS), effect: Effect::Now },
@@ -55,6 +55,7 @@ pub const SETTINGS: [Setting; 13] = [
     Setting { group: "Images", key: "eicon_animate", field: Field::Bool, effect: Effect::Now },
     Setting { group: "Images", key: "eicon_max_age_hours", field: Field::Decimal, effect: Effect::Now },
     Setting { group: "Images", key: "cell_size", field: Field::CellSize, effect: Effect::Restart },
+    Setting { group: "Chat", key: "linebyline_pause", field: Field::Decimal, effect: Effect::Now },
     Setting { group: "Logs", key: "log_keep_days", field: Field::Number { min: 0, max: 36500 }, effect: Effect::Now },
     Setting { group: "Data", key: "data_dir", field: Field::Text, effect: Effect::Restart },
 ];
@@ -81,6 +82,7 @@ pub fn value(config: &Config, key: &str) -> String {
         "eicon_height" => config.eicon_height.to_string(),
         "eicon_animate" => config.eicon_animate.to_string(),
         "eicon_max_age_hours" => format_decimal(config.eicon_max_age_hours),
+        "linebyline_pause" => format_decimal(config.linebyline_pause),
         "cell_size" => config.cell_size.clone().unwrap_or_else(|| "auto".into()),
         "log_keep_days" => config.log_keep_days.to_string(),
         "data_dir" => config.data_dir.clone().unwrap_or_default(),
@@ -123,6 +125,13 @@ pub fn apply(config: &mut Config, key: &str, text: &str) -> Result<(), String> {
                 return Err("0 or more hours".into());
             }
             config.eicon_max_age_hours = hours;
+        }
+        "linebyline_pause" => {
+            let seconds = text.replace(',', ".").parse::<f64>().map_err(|_| "seconds, e.g. 1.2")?;
+            if !seconds.is_finite() || !(1.0..=3600.0).contains(&seconds) {
+                return Err("between 1 and 3600 seconds".into());
+            }
+            config.linebyline_pause = seconds;
         }
         "cell_size" => config.cell_size = parse_cell_size(text)?,
         "log_keep_days" => config.log_keep_days = parse_number(text, setting.field)?,
@@ -187,6 +196,7 @@ mod tests {
             ("eicon_height", "6"),
             ("eicon_animate", "false"),
             ("eicon_max_age_hours", "0.5"),
+            ("linebyline_pause", "2.5"),
             ("cell_size", "8x18"),
             ("log_keep_days", "30"),
             ("data_dir", "/tmp/terminalchat"),
@@ -207,6 +217,7 @@ mod tests {
             ("eicon_height", "0"),
             ("eicon_height", "21"),
             ("eicon_max_age_hours", "-1"),
+            ("linebyline_pause", "0.9"),
             ("cell_size", "8 by 18"),
             ("log_keep_days", "a week"),
             ("password_storage", "cloud"),
@@ -227,5 +238,6 @@ mod tests {
         apply(&mut config, "default_channels", " , ").unwrap();
         assert_eq!((config.cell_size, config.data_dir, config.default_channels), (None, None, Vec::<String>::new()));
         assert_eq!(default_value("eicon_max_age_hours"), "24");
+        assert_eq!(default_value("linebyline_pause"), "1.2");
     }
 }

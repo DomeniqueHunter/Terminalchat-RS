@@ -110,6 +110,8 @@ pub struct Config {
     pub eicon_height: u32,
     pub eicon_animate: bool,
     pub eicon_max_age_hours: f64,
+    /// Seconds between two lines of /linebyline (at least 1, the server limit).
+    pub linebyline_pause: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,6 +150,7 @@ impl Default for Config {
             eicon_height: 4,
             eicon_animate: true,
             eicon_max_age_hours: 24.0,
+            linebyline_pause: 1.2,
             cell_size: None,
             colors: None,
             data_dir: None,

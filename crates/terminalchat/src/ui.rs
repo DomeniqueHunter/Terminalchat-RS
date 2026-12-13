@@ -915,7 +915,7 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
             for (row, line) in rows.iter().skip(top).take(height).enumerate() {
                 frame.render_widget(Paragraph::new(line.clone()), rect(field.x, field.y + row as u16, field.width, 1));
             }
-            let count = format!("{} line(s) to send, one per second", lines.lines().len());
+            let count = format!("{} line(s) to send", lines.lines().len());
             frame.render_widget(Paragraph::new(Span::styled(count, dim())), rect(inner.x + 1, inner.y + height as u16, inner.width.saturating_sub(2), 1));
             cursor = Some((field.x + cursor_at.1 as u16, field.y + (cursor_at.0 - top) as u16));
             footer(frame, outer, "ctrl+s: send, enter: new line, ctrl+e: emoji, ctrl+u: clear, esc: cancel");

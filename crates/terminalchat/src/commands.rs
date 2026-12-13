@@ -57,7 +57,7 @@ pub const COMMAND_INFO: &[(&str, &str, &str)] = &[
     ("logout", "", "log out and forget password"),
     ("minimize", "", "detach, keep running in background"),
     ("bbcode", "[search]", "list BBCode tags and insert one into the input (ctrl+b)"),
-    ("linebyline", "", "type or paste many lines, ctrl+s sends each line as its own message (1 per second)"),
+    ("linebyline", "", "type or paste many lines, ctrl+s sends each line as its own message (pause: setting linebyline_pause)"),
     ("emoji", "[search]", "pick an emoji and insert it into the input (ctrl+e)"),
     ("profile", "[name]", "show the profile of the chat partner or of a character"),
     ("chatstatus", "", "show the partner's status or the channel description"),

@@ -49,6 +49,8 @@ pub enum AppEvent {
     PasswordStored(Result<(), String>),
     Term(TermEvent),
     Tick,
+    /// The pause of a /linebyline job is over.
+    LinesDue,
     Server(u64, fchat::Event),
     Ticket(TicketPurpose, fchat::Result<LoginResult>),
     Connected(u64, fchat::Result<Connection>),
@@ -140,9 +142,6 @@ pub struct LinesJob {
     pub sent: usize,
     pub next_due: Instant,
 }
-
-/// Pause between two lines of a /linebyline job (the connection also enforces one second).
-const LINES_PAUSE: Duration = Duration::from_millis(900);
 
 /// Data from the server this long after a message means the link was still up when it went out.
 const DELIVERY_GRACE: Duration = Duration::from_secs(2);
@@ -2216,7 +2215,7 @@ impl App {
     }
 
     /// Sends the next line of the job when its pause is over.
-    fn step_lines(&mut self, now: Instant) {
+    pub fn step_lines(&mut self, now: Instant) {
         let Some(job) = &mut self.lines_job else { return };
         if now < job.next_due {
             return;
@@ -2224,7 +2223,13 @@ impl App {
         let Some(line) = job.lines.pop_front() else {
             return self.finish_lines();
         };
-        job.next_due = now + LINES_PAUSE;
+        let pause = Duration::from_secs_f64(self.config.linebyline_pause.clamp(1.0, 3600.0));
+        job.next_due = now + pause;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(pause).await;
+            let _ = tx.send(AppEvent::LinesDue);
+        });
         let chat_id = job.chat_id.clone();
         if !self.send_message(&chat_id, &line) {
             return self.stop_lines();
