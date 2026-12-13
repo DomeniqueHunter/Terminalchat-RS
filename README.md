@@ -148,6 +148,8 @@ New logins default to `systemstore` when a password manager is there, else `onet
 
 `/friends` opens a window with four tabs for all characters of the account: **Friends**, **Requests to you**, **Your requests** and **Bookmarks**, each with the online status. The first three are grouped by your characters, the active one first. `/` searches all tabs at once (tab titles show the hits, `esc` clears it); `/friends <name>` opens the window with that search. Keys: `enter` private chat, `p` profile, `a` accept a request, `d` end a friendship / deny / take back / remove a bookmark (asks `y`), `n` new friend request (pick the sender with left/right) or, in Bookmarks, a new bookmark, `f5` reload.
 
+`/linebyline` opens a multi-line window (type or paste). `ctrl+s` sends every non-empty line as its own message to the current chat, one per second (the server limit; other messages you send in between are queued, not blocked). The input row shows `Sending 3/12`, `esc` stops. `esc` in the window cancels without sending.
+
 Commands: `/bookmark [name]` sets or removes a bookmark, `/friend [name]` sends a friend request from the active character, `/unfriend [name]` ends a friendship (that of the active character first). Without a name they apply to the partner of the open private chat. On a profile page `b` bookmarks and `f` sends a friend request. New requests and friendships from the server show a message and ring the bell if `ping` is on. It uses the JSON API of f-list.net with the API ticket of the login.
 
 ## Notes

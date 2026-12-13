@@ -57,6 +57,7 @@ pub const COMMAND_INFO: &[(&str, &str, &str)] = &[
     ("logout", "", "log out and forget password"),
     ("minimize", "", "detach, keep running in background"),
     ("bbcode", "[search]", "list BBCode tags and insert one into the input (ctrl+b)"),
+    ("linebyline", "", "type or paste many lines, ctrl+s sends each line as its own message (1 per second)"),
     ("emoji", "[search]", "pick an emoji and insert it into the input (ctrl+e)"),
     ("profile", "[name]", "show the profile of the chat partner or of a character"),
     ("chatstatus", "", "show the partner's status or the channel description"),
@@ -297,6 +298,7 @@ impl App {
             }
             "channels" => self.open_channel_list(),
             "bbcode" => self.open_picker(PickerKind::Bbcode, args),
+            "linebyline" => self.cmd_linebyline(),
             "emoji" => self.open_picker(PickerKind::Emoji, args),
             "profile" => self.cmd_profile(args),
             "chatstatus" => self.cmd_chatstatus(),
@@ -308,6 +310,19 @@ impl App {
             "quit" => self.should_quit = true,
             _ => self.warn(format!("Unknown command: /{name}  (see /help)")),
         }
+    }
+
+    fn cmd_linebyline(&mut self) {
+        let Some(chat) = self.current_chat().cloned() else {
+            self.warn("No chat open");
+            return;
+        };
+        if chat.kind == CONSOLE {
+            self.warn("The console is read-only");
+            return;
+        }
+        let screen = crate::screens::LinesScreen::new(&chat.title);
+        self.screens.push(Screen::Lines(screen));
     }
 
     pub fn open_picker(&mut self, kind: PickerKind, filter: &str) {

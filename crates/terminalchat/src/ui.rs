@@ -483,7 +483,9 @@ fn draw_mode_row(frame: &mut Frame, app: &mut App, area: Rect) {
             right = format!("{length}/{limit}");
         }
     }
-    if app.focus != Focus::Input {
+    if let Some(job) = &app.lines_job {
+        right = format!("Sending {}/{} \u{2014} esc: stop", job.sent, job.total);
+    } else if app.focus != Focus::Input {
         let name = match app.focus {
             Focus::List => "chat list",
             Focus::Chat => "chat (scroll with arrows)",
@@ -899,6 +901,24 @@ fn draw_screen(frame: &mut Frame, app: &mut App, index: usize, area: Rect) {
             frame.render_widget(Paragraph::new(Span::styled(count, dim())), rect(inner.x + 1, inner.y + 1 + lines.len() as u16, inner.width.saturating_sub(2), 1));
             cursor = Some((inner.x + 1 + cursor_at.1 as u16, inner.y + 1 + cursor_at.0 as u16));
             footer(frame, outer, "enter: save, ctrl+enter / ctrl+j: new line, ctrl+e: emoji, esc: cancel, ctrl+u: clear");
+        }
+        Screen::Lines(lines) => {
+            let outer = centered(area, 72, area.height.min(22));
+            let inner = modal(frame, outer, &format!("Line by line to {}", lines.target));
+            crate::colors::fill(frame, outer, "status_box");
+            let width = inner.width.saturating_sub(2).max(1) as usize;
+            let (rows, cursor_at) = wrap_input(lines.input.text(), lines.input.cursor(), width);
+            let height = inner.height.saturating_sub(2).max(1) as usize;
+            let top = (cursor_at.0 + 1).saturating_sub(height);
+            let field = rect(inner.x + 1, inner.y, inner.width.saturating_sub(2), height as u16);
+            crate::colors::fill(frame, field, "status_field");
+            for (row, line) in rows.iter().skip(top).take(height).enumerate() {
+                frame.render_widget(Paragraph::new(line.clone()), rect(field.x, field.y + row as u16, field.width, 1));
+            }
+            let count = format!("{} line(s) to send, one per second", lines.lines().len());
+            frame.render_widget(Paragraph::new(Span::styled(count, dim())), rect(inner.x + 1, inner.y + height as u16, inner.width.saturating_sub(2), 1));
+            cursor = Some((field.x + cursor_at.1 as u16, field.y + (cursor_at.0 - top) as u16));
+            footer(frame, outer, "ctrl+s: send, enter: new line, ctrl+e: emoji, ctrl+u: clear, esc: cancel");
         }
         Screen::Settings(settings) => cursor = draw_settings(frame, area, settings),
         Screen::Notes(notes) => cursor = crate::notes_view::draw(frame, app, area, notes),

@@ -31,6 +31,7 @@ fn paste(app: &mut App, text: &str) {
     match app.screens.last_mut() {
         Some(Screen::Picker(picker)) => picker.filter.push_str(&text.replace('\n', " ")),
         Some(Screen::Edit(edit)) => edit.insert(&text.replace('\n', " ")),
+        Some(Screen::Lines(lines)) => lines.insert(&text),
         Some(Screen::Settings(settings)) => settings.paste(&text.replace('\n', " ")),
         Some(Screen::Notes(notes)) => notes.paste(&text),
         Some(Screen::Friends(friends)) => friends.paste(&text),
@@ -126,6 +127,10 @@ fn on_key(app: &mut App, key: KeyEvent) {
     if let Some(screen) = app.screens.last_mut() {
         let action = screen.on_key(key);
         apply_action(app, action);
+        return;
+    }
+    if key.code == KeyCode::Esc && app.lines_job.is_some() {
+        app.stop_lines();
         return;
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -264,11 +269,17 @@ fn apply_action(app: &mut App, action: Action) {
                 PickerKind::Emoji => match app.screens.last_mut() {
                     Some(Screen::Notes(notes)) => notes.paste(&value),
                     Some(Screen::Edit(edit)) => edit.insert(&value),
+                    Some(Screen::Lines(lines)) => lines.insert(&value),
                     _ => app.input.insert_str(&value),
                 },
                 PickerKind::Bbcode => app.input.insert_template(&value),
                 PickerKind::Channels => app.join(&value, true),
                 PickerKind::Commands => app.input.set_text(&value),
+            }
+        }
+        Action::SendLines(text) => {
+            if app.start_lines(&text) {
+                app.screens.pop();
             }
         }
         Action::Edit(text) => {

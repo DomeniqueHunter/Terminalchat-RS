@@ -37,6 +37,8 @@ pub enum Action {
     DeleteConnection(String),
     Pick(PickerKind, String),
     Edit(String),
+    /// ctrl+s in the /linebyline window: the whole text.
+    SendLines(String),
     Setting(String, String),
     ResetSetting(String),
     Color(String, String),
@@ -64,6 +66,7 @@ pub enum Screen {
     Info(InfoScreen),
     Picker(PickerScreen),
     Edit(EditScreen),
+    Lines(LinesScreen),
     Settings(SettingsScreen),
     Notes(Box<crate::notes::NotesScreen>),
     Friends(Box<crate::friends::FriendsScreen>),
@@ -79,6 +82,7 @@ impl Screen {
             Screen::Info(screen) => screen.on_key(key),
             Screen::Picker(screen) => screen.on_key(key),
             Screen::Edit(screen) => screen.on_key(key),
+            Screen::Lines(screen) => screen.on_key(key),
             Screen::Settings(screen) => screen.on_key(key),
             Screen::Notes(screen) => screen.on_key(key),
             Screen::Friends(screen) => screen.on_key(key),
@@ -837,6 +841,71 @@ impl EditScreen {
     }
 }
 
+// ------------------------------------------------------------------ line by line
+
+/// Many lines of text (typed or pasted); ctrl+s sends each non-empty line as its own message.
+pub struct LinesScreen {
+    pub target: String,
+    pub input: InputBox,
+}
+
+impl LinesScreen {
+    pub fn new(target: &str) -> LinesScreen {
+        let mut input = InputBox::new();
+        input.history_enabled = false;
+        LinesScreen { target: target.to_string(), input }
+    }
+
+    /// Inserts text, keeps the line breaks.
+    pub fn insert(&mut self, text: &str) {
+        let text: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect();
+        self.input.insert_str(&text);
+    }
+
+    /// The lines that would be sent.
+    pub fn lines(&self) -> Vec<String> {
+        split_lines(self.input.text())
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Char('s') if is_ctrl(&key) => return Action::SendLines(self.input.text().to_string()),
+            KeyCode::Esc => return Action::Close,
+            KeyCode::Enter => self.input.newline(),
+            KeyCode::Char('j') if is_ctrl(&key) => self.input.newline(),
+            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Delete => self.input.delete(),
+            KeyCode::Left => self.input.left(),
+            KeyCode::Right => self.input.right(),
+            KeyCode::Home => self.input.home(),
+            KeyCode::End => self.input.end(),
+            KeyCode::Up => {
+                self.input.move_up();
+            }
+            KeyCode::Down => {
+                self.input.move_down();
+            }
+            KeyCode::Char('u') if is_ctrl(&key) => self.input.set_text(""),
+            KeyCode::Char('a') if is_ctrl(&key) => self.input.home(),
+            KeyCode::Char('e') if is_ctrl(&key) => return Action::OpenPicker(PickerKind::Emoji),
+            KeyCode::Char(c) if !is_ctrl(&key) => self.insert(&c.to_string()),
+            _ => {}
+        }
+        Action::None
+    }
+}
+
+/// The non-empty lines of a text, without surrounding blanks.
+pub fn split_lines(text: &str) -> Vec<String> {
+    text.lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect()
+}
+
 // ------------------------------------------------------------------ settings
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1261,6 +1330,22 @@ impl SettingsScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_window_keeps_line_breaks_and_sends_with_ctrl_s() {
+        let mut screen = LinesScreen::new("room");
+        screen.insert("one\r\n\n  two  \r\tthree");
+        assert_eq!(screen.lines(), vec!["one", "two", "three"]);
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(matches!(screen.on_key(ctrl_s), Action::SendLines(text) if text.contains("two")));
+        assert!(matches!(screen.on_key(KeyEvent::from(KeyCode::Esc)), Action::Close));
+    }
+
+    #[test]
+    fn split_lines_drops_empty_lines() {
+        assert!(split_lines(" \n\n").is_empty());
+        assert_eq!(split_lines("a\n\nb "), vec!["a", "b"]);
+    }
 
     #[test]
     fn edit_screen_edits_in_the_middle_and_respects_the_limit() {

@@ -132,6 +132,18 @@ pub struct Unconfirmed {
     pub sent: Instant,
 }
 
+/// /linebyline: lines still to send, one per second, to one chat.
+pub struct LinesJob {
+    pub chat_id: String,
+    pub lines: std::collections::VecDeque<String>,
+    pub total: usize,
+    pub sent: usize,
+    pub next_due: Instant,
+}
+
+/// Pause between two lines of a /linebyline job (the connection also enforces one second).
+const LINES_PAUSE: Duration = Duration::from_millis(900);
+
 /// Data from the server this long after a message means the link was still up when it went out.
 const DELIVERY_GRACE: Duration = Duration::from_secs(2);
 
@@ -199,6 +211,7 @@ pub struct App {
     pub descriptions: HashMap<String, String>,
     pub last_error: Option<i64>,
     pub unconfirmed: Vec<Unconfirmed>,
+    pub lines_job: Option<LinesJob>,
     pub joining: HashSet<String>,
     pub pending_open: HashSet<String>,
     pub pending_create: HashSet<String>,
@@ -279,6 +292,7 @@ impl App {
             descriptions: HashMap::new(),
             last_error: None,
             unconfirmed: Vec::new(),
+            lines_job: None,
             joining: HashSet::new(),
             pending_open: HashSet::new(),
             pending_create: HashSet::new(),
@@ -1007,6 +1021,7 @@ impl App {
         }
         self.online = false;
         self.conn = None;
+        self.stop_lines();
         self.forget_channels();
         self.sub_title = "disconnected".into();
         self.log_console(&format!("Connection to the chat server lost: {reason}"));
@@ -1069,6 +1084,7 @@ impl App {
     pub fn on_tick(&mut self) {
         let now = Instant::now();
         self.toasts.retain(|toast| toast.expires > now);
+        self.step_lines(now);
         self.ticks += 1;
         if self.ticks.is_multiple_of(5) {
             self.query_tmux();
@@ -2155,6 +2171,82 @@ impl App {
             "priv_max"
         };
         Some(self.variables.get(name).and_then(Value::as_u64).unwrap_or(50000) as usize)
+    }
+
+    /// Server limit of one message in a chat.
+    fn message_limit(&self, chat: &crate::store::Chat) -> usize {
+        let name = if chat.kind == CHANNEL { "chat_max" } else { "priv_max" };
+        self.variables.get(name).and_then(Value::as_u64).unwrap_or(50000) as usize
+    }
+
+    /// /linebyline: queues every non-empty line for the current chat. False keeps the window open.
+    pub fn start_lines(&mut self, text: &str) -> bool {
+        if self.lines_job.is_some() {
+            self.warn("Still sending lines (esc stops it)");
+            return false;
+        }
+        let lines = crate::screens::split_lines(text);
+        if lines.is_empty() {
+            self.warn("No text to send");
+            return false;
+        }
+        if !self.check_online() {
+            return false;
+        }
+        let Some(chat) = self.current_chat().cloned() else {
+            self.warn("No chat open");
+            return false;
+        };
+        if chat.kind == CONSOLE {
+            self.warn("The console is read-only");
+            return false;
+        }
+        let limit = self.message_limit(&chat);
+        let before = lines.len();
+        let lines: std::collections::VecDeque<String> = lines.into_iter().filter(|line| line.chars().count() <= limit).collect();
+        if lines.len() < before {
+            self.warn(format!("{} line(s) longer than {limit} characters left out", before - lines.len()));
+        }
+        if lines.is_empty() {
+            return false;
+        }
+        self.lines_job = Some(LinesJob { chat_id: chat.id(), total: lines.len(), lines, sent: 0, next_due: Instant::now() });
+        self.step_lines(Instant::now());
+        true
+    }
+
+    /// Sends the next line of the job when its pause is over.
+    fn step_lines(&mut self, now: Instant) {
+        let Some(job) = &mut self.lines_job else { return };
+        if now < job.next_due {
+            return;
+        }
+        let Some(line) = job.lines.pop_front() else {
+            return self.finish_lines();
+        };
+        job.next_due = now + LINES_PAUSE;
+        let chat_id = job.chat_id.clone();
+        if !self.send_message(&chat_id, &line) {
+            return self.stop_lines();
+        }
+        let Some(job) = &mut self.lines_job else { return };
+        job.sent += 1;
+        if job.lines.is_empty() {
+            self.finish_lines();
+        }
+    }
+
+    fn finish_lines(&mut self) {
+        if let Some(job) = self.lines_job.take() {
+            self.notify(format!("Sent {} line(s)", job.sent), Severity::Information);
+        }
+    }
+
+    /// Esc, a lost connection or a failed send: the lines still waiting are dropped.
+    pub fn stop_lines(&mut self) {
+        if let Some(job) = self.lines_job.take() {
+            self.warn(format!("Stopped after {} of {} lines", job.sent, job.total));
+        }
     }
 
     /// Submits the input (enter).
